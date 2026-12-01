@@ -3,7 +3,7 @@ requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
 [project]
-name = "sniffy-endpointer"
+name = "sniffier"
 version = "0.1.0"
 description = "Discover and record the API endpoints a website calls with Playwright"
 readme = "README.md"
@@ -23,14 +23,15 @@ classifiers = [
 dev = ["pytest>=8,<10", "ruff>=0.9", "mypy>=1.14", "build>=1.2"]
 
 [project.scripts]
-endpointer = "endpointer.cli:app"
-sniffy = "endpointer.cli:app"
+sniffier = "sniffier.cli:app"
+endpointer = "sniffier.cli:app"
+sniffy = "sniffier.cli:app"
 
 [project.urls]
 Repository = "https://github.com/hellosunbyte/sniffy"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/endpointer"]
+packages = ["src/sniffier"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -45,4 +46,4 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.mypy]
 python_version = "3.10"
 strict = true
-files = ["src/endpointer"]
+files = ["src/sniffier"]

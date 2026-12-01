@@ -1,5 +1,5 @@
-from endpointer import RawRequest
-from endpointer.redact import MASK, redact_request, redact_url, redact_value
+from sniffier import RawRequest
+from sniffier.redact import MASK, redact_request, redact_url, redact_value
 
 
 def test_recursive_secrets() -> None:

@@ -1,11 +1,12 @@
-# Sniffy architecture
+# Sniffier architecture
 
 ## Phase 1: implemented
 
-The distribution is `sniffy-endpointer`; the public Python namespace is
-`endpointer`. The product/repository name remains Sniffy. Python 3.10+ and Pydantic
-v2 are required. `py.typed` ships with the wheel. Both console entry points call
-the same Typer application.
+The distribution and public Python namespace are `sniffier`. The primary CLI is
+`sniffier`, with `endpointer` and `sniffy` retained as command aliases. The SDK class
+remains `Endpointer`. The GitHub repository remains `hellosunbyte/sniffy`.
+Python 3.10+ and Pydantic v2 are required. `py.typed` ships with the wheel.
+All three console entry points call the same Typer application.
 
 The dependency flow is:
 
@@ -123,11 +124,13 @@ the existing `endpoints.json` array and validate generated documents in local te
 
 ## Branch and validation workflow
 
-Phase 1 uses `dev -> feat/phase1-core -> feat/phase1-validation-docs`.
-Each implementation branch has its own PR **targeting `dev`**. The second PR
-includes the first branch's commits until the first is merged; merge in order and
-update the second branch after a squash merge if necessary to remove duplicated
-history. No PR is merged automatically by this implementation task.
+The stack is `dev -> feat/phase1-core -> feat/phase1-validation-docs ->
+chore/rename-sniffier`. Each branch has its own PR **targeting `dev`**. Later PRs
+include earlier branches' commits until they are merged; merge in order and update
+the remaining branches after a squash merge if necessary to remove duplicated
+history. The rename replaces the provisional `sniffy-endpointer` distribution and
+`endpointer` Python namespace before publication. No PR is merged automatically by
+this implementation task.
 
 Unit tests cover filtering, redaction and grouping. Integration tests run against a
 threaded localhost HTTP server with known endpoints; real Chromium is required.

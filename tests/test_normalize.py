@@ -1,7 +1,7 @@
 import pytest
 
-from endpointer import RawRequest
-from endpointer.normalize import group_requests, template_path
+from sniffier import RawRequest
+from sniffier.normalize import group_requests, template_path
 
 
 @pytest.mark.parametrize(

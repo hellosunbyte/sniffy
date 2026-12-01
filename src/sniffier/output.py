@@ -21,7 +21,7 @@ def _cell(value: str) -> str:
 
 def summary_markdown(result: ScanResult) -> str:
     lines = [
-        "# Sniffy endpoint summary",
+        "# Sniffier endpoint summary",
         "",
         f"Source: {_cell(result.url)}",
         "",
