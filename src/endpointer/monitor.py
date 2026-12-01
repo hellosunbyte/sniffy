@@ -89,13 +89,18 @@ class Endpointer:
                         warnings.append("Navigation failed; captured available traffic.")
                     if not page.is_closed():
                         try:
-                            page.wait_for_load_state("networkidle", timeout=idle_timeout * 1000)
-                        except TimeoutError:
-                            warnings.append(
-                                "Network idle timed out; continued with configured wait."
-                            )
-                        if wait:
-                            page.wait_for_timeout(wait * 1000)
+                            try:
+                                page.wait_for_load_state("networkidle", timeout=idle_timeout * 1000)
+                            except TimeoutError:
+                                warnings.append(
+                                    "Network idle timed out; continued with configured wait."
+                                )
+                            if wait:
+                                page.wait_for_timeout(wait * 1000)
+                        except Error:
+                            if not page.is_closed() and browser.is_connected():
+                                raise
+                            warnings.append("Page closed; preserved captured traffic.")
                     if not headless:
                         self._browse(context, stop)
                     raw = recorder.finish()
@@ -141,8 +146,7 @@ class Endpointer:
             try:
                 pages[0].wait_for_timeout(100)
             except Error:
-                if not context.pages:
-                    break
+                break
 
 
 Monitor = Endpointer

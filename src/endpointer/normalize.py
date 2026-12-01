@@ -17,7 +17,7 @@ _IDENTIFIER = re.compile(
 def template_path(path: str) -> str:
     """Replace numeric IDs, UUIDs, hex hashes and long slug segments with {id}."""
     return "/".join(
-        "{id}" if _IDENTIFIER.fullmatch(unquote(part)) else part
+        "{id}" if part == "[REDACTED]" or _IDENTIFIER.fullmatch(unquote(part)) else part
         for part in (path or "/").split("/")
     )
 

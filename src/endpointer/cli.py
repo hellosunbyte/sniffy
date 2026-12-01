@@ -12,6 +12,11 @@ from .monitor import CaptureError, Endpointer
 app = typer.Typer(no_args_is_help=True, help="Discover the API endpoints a website calls.")
 
 
+@app.callback()
+def main() -> None:
+    """Sniffy endpoint discovery."""
+
+
 @app.command()
 def scan(
     url: Annotated[str, typer.Argument(help="HTTP(S) page to open.")],
