@@ -1,0 +1,57 @@
+"""Serializable, typed public capture models (all timing values are milliseconds)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class RawRequest(Model):
+    method: str
+    url: str
+    resource_type: str = "fetch"
+    query_params: dict[str, list[str]] = Field(default_factory=dict)
+    request_headers: dict[str, str] = Field(default_factory=dict)
+    request_body: Any = None
+    status: int | None = None
+    response_headers: dict[str, str] = Field(default_factory=dict)
+    response_body: Any = None
+    timing: dict[str, float] = Field(default_factory=dict)
+    duration_ms: float | None = None
+    started_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    request_body_truncated: bool = False
+    response_body_truncated: bool = False
+    error: str | None = None
+
+
+class Endpoint(Model):
+    method: str
+    path_template: str
+    origins: list[str] = Field(default_factory=list)
+    query_params: dict[str, list[str]] = Field(default_factory=dict)
+    status_codes: list[int] = Field(default_factory=list)
+    count: int = 0
+    examples: list[RawRequest] = Field(default_factory=list)
+
+
+class ScanResult(Model):
+    url: str
+    started_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    finished_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    endpoints: list[Endpoint] = Field(default_factory=list)
+    raw: list[RawRequest] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    redacted: bool = True
+
+    def save(self, directory: str | Path) -> None:
+        """Write endpoints.json, raw.json and summary.md into a directory."""
+        from .output import save_result
+
+        save_result(self, directory)
