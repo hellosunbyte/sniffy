@@ -60,9 +60,33 @@ class Handler(BaseHTTPRequestHandler):
             content_type, body = "text/html", PAGE
         elif path == "/pending":
             content_type, body = "text/html", b"<script>fetch('/api/delayed-headers')</script>"
+        elif path == "/pending-body":
+            content_type, body = "text/html", b"<script>fetch('/api/delayed-body')</script>"
+        elif path == "/busy":
+            content_type, body = (
+                "text/html",
+                (
+                    b"<script>fetch('/api/delayed-headers');"
+                    b"setInterval(() => fetch('/api/delayed-headers'),75)</script>"
+                ),
+            )
         elif path == "/api/delayed-headers":
             time.sleep(1)
             body = b'{"ok":true}'
+        elif path == "/api/delayed-body":
+            body = b'{"ok":true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body[:5])
+                self.wfile.flush()
+                time.sleep(1)
+                self.wfile.write(body[5:])
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         elif path == "/api/abort":
             self.connection.shutdown(socket.SHUT_RDWR)
             self.connection.close()

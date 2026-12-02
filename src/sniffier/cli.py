@@ -28,6 +28,9 @@ def scan(
     idle_timeout: Annotated[
         float, typer.Option(min=0.001, help="Network idle timeout in seconds.")
     ] = 5,
+    drain_timeout: Annotated[
+        float, typer.Option(min=0, help="Final wait for pending requests, in seconds; 0 disables.")
+    ] = 10,
     domain: Annotated[list[str] | None, typer.Option("--domain")] = None,
     exclude_domain: Annotated[list[str] | None, typer.Option("--exclude-domain")] = None,
     include: Annotated[list[str] | None, typer.Option("--include")] = None,
@@ -37,7 +40,7 @@ def scan(
     max_body_bytes: Annotated[int, typer.Option(min=1)] = 1024 * 1024,
     max_examples: Annotated[int, typer.Option(min=1, max=3)] = 3,
 ) -> None:
-    """Capture a page and write endpoints.json, raw.json and summary.md."""
+    """Capture a page and write JSON, Markdown, and a plain URL list."""
     if interactive and headless:
         raise typer.BadParameter("Choose --interactive or --headless.")
     try:
@@ -57,6 +60,7 @@ def scan(
             wait=wait,
             timeout=timeout,
             idle_timeout=idle_timeout,
+            drain_timeout=drain_timeout,
         )
         result.save(output)
     except (CaptureError, ValueError, OSError) as error:

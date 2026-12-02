@@ -51,7 +51,12 @@ def test_capture_known_endpoints_and_safe_output(local_site: str, tmp_path: Path
     assert large.response_body_truncated and large.response_body == "[REDACTED]"
     assert ScanResult.model_validate_json(result.model_dump_json()) == result
     result.save(tmp_path)
-    assert {p.name for p in tmp_path.iterdir()} == {"endpoints.json", "raw.json", "summary.md"}
+    assert {p.name for p in tmp_path.iterdir()} == {
+        "endpoints.json",
+        "raw.json",
+        "summary.md",
+        "urls.txt",
+    }
     for file in tmp_path.iterdir():
         assert "-secret" not in file.read_text()
     assert "/api/users/{id}" in (tmp_path / "summary.md").read_text()
@@ -123,6 +128,9 @@ def test_cli_and_library_match(
     sdk = [e.model_dump(mode="json") for e in result.endpoints]
     cli = json.loads((tmp_path / "endpoints.json").read_text())
     assert comparable(sdk) == comparable(cli)
+    library_output = tmp_path / "library"
+    result.save(library_output)
+    assert (tmp_path / "urls.txt").read_text() == (library_output / "urls.txt").read_text()
 
 
 def test_never_idle_is_bounded(local_site: str) -> None:
@@ -252,7 +260,16 @@ def test_cli_invalid_arguments() -> None:
 
 
 @pytest.mark.parametrize(
-    "kwargs", [{"wait": -1}, {"wait": math.nan}, {"timeout": 0}, {"idle_timeout": math.inf}]
+    "kwargs",
+    [
+        {"wait": -1},
+        {"wait": math.nan},
+        {"timeout": 0},
+        {"idle_timeout": math.inf},
+        {"drain_timeout": -1},
+        {"drain_timeout": math.nan},
+        {"drain_timeout": math.inf},
+    ],
 )
 def test_invalid_waits(kwargs: dict[str, float]) -> None:
     with pytest.raises(ValueError):

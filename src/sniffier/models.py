@@ -51,7 +51,7 @@ class ScanResult(Model):
     redacted: bool = True
 
     def save(self, directory: str | Path) -> None:
-        """Write endpoints.json, raw.json and summary.md into a directory."""
+        """Write endpoints.json, raw.json, summary.md and urls.txt into a directory."""
         from .output import save_result
 
         save_result(self, directory)

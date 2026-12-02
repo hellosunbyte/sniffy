@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .models import ScanResult
+from .models import Endpoint, ScanResult
 
 
 def _cell(value: str) -> str:
@@ -26,6 +26,10 @@ def summary_markdown(result: ScanResult) -> str:
         f"Source: {_cell(result.url)}",
         "",
         f"Recorded requests: {len(result.raw)}; endpoint groups: {len(result.endpoints)}.",
+        "",
+        f"Requests without a captured status: {sum(r.status is None for r in result.raw)}; "
+        f"requests with capture issues: {sum(bool(r.error) for r in result.raw)}; "
+        f"truncated response bodies: {sum(r.response_body_truncated for r in result.raw)}.",
         "",
         "| Method | Origins | Path template | Params | Status codes | Count |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -52,6 +56,25 @@ def summary_markdown(result: ScanResult) -> str:
     return "\n".join(lines) + "\n"
 
 
+def endpoint_urls(endpoints: list[Endpoint]) -> list[str]:
+    """Unique full endpoint URLs, without query values, methods, or payloads."""
+    urls = {
+        (
+            origin.rstrip("/")
+            + (
+                endpoint.path_template
+                if endpoint.path_template.startswith("/")
+                else "/" + endpoint.path_template
+            )
+        )
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+        for endpoint in endpoints
+        for origin in endpoint.origins
+    }
+    return sorted(urls)
+
+
 def save_result(result: ScanResult, directory: str | Path) -> None:
     destination = Path(directory)
     destination.mkdir(parents=True, exist_ok=True)
@@ -61,3 +84,8 @@ def save_result(result: ScanResult, directory: str | Path) -> None:
             json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
     (destination / "summary.md").write_text(summary_markdown(result), encoding="utf-8")
+    urls = endpoint_urls(result.endpoints)
+    (destination / "urls.txt").write_text(
+        "\n".join(urls) + ("\n" if urls else ""),
+        encoding="utf-8",
+    )
