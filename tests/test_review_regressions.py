@@ -113,6 +113,6 @@ def test_capture_errors_distinguish_failures(stage: str, monkeypatch: pytest.Mon
 
 
 def test_scan_is_a_subcommand() -> None:
-    result = CliRunner().invoke(app, ["scan", "--help"])
-    assert result.exit_code == 0
-    assert "--headless" in result.stdout
+    result = CliRunner().invoke(app, ["scan", "not-a-url"])
+    assert result.exit_code == 1
+    assert "absolute HTTP or HTTPS URL" in result.stderr
