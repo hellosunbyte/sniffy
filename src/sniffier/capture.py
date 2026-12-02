@@ -55,7 +55,9 @@ class NetworkRecorder:
         )
         self.records[request] = record
         try:
-            record.request_headers = request.all_headers()
+            # Full headers may wait for network metadata until the browser closes.
+            # The event's cached headers and body are available immediately.
+            record.request_headers = dict(request.headers)
             record.request_body, record.request_body_truncated = decode_body(
                 request.post_data_buffer,
                 record.request_headers.get("content-type", ""),
@@ -70,7 +72,7 @@ class NetworkRecorder:
             return
         record.status = response.status
         try:
-            record.response_headers = response.all_headers()
+            record.response_headers = dict(response.headers)
         except Error:
             record.error = "Response headers were unavailable."
 
@@ -93,9 +95,20 @@ class NetworkRecorder:
             return
         self.completed.add(request)
         self._timing(request, record)
+        # Enrich only completed requests, after their network metadata is available.
+        try:
+            record.request_headers = request.all_headers()
+        except Error:
+            record.error = "Full request headers were unavailable; retained initial headers."
         try:
             response = request.response()
             if response is not None:
+                try:
+                    record.response_headers = response.all_headers()
+                except Error:
+                    record.error = (
+                        "Full response headers were unavailable; retained initial headers."
+                    )
                 record.response_body, record.response_body_truncated = decode_body(
                     response.body(),
                     record.response_headers.get("content-type", ""),
@@ -115,6 +128,7 @@ class NetworkRecorder:
         self.active = False
         for request, record in self.records.items():
             self._timing(request, record)
-            if request not in self.completed and record.error is None:
-                record.error = "Request was still in flight when capture stopped."
+            if request not in self.completed:
+                pending = "Request was still in flight when capture stopped."
+                record.error = f"{record.error} {pending}" if record.error else pending
         return list(self.records.values())

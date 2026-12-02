@@ -120,13 +120,19 @@ and `max_examples`. `capture` accepts `wait`, `timeout`, and `idle_timeout`.
 | --- | --- |
 | `endpoints.json` | Array of grouped endpoints with origins, query examples, statuses, counts, and 1–3 request examples |
 | `raw.json` | Array of every selected request, including failed and unfinished requests |
-| `summary.md` | Method, path template, query names, status codes, and counts, plus scan warnings |
+| `summary.md` | Method, origins, path template, query names, status codes, counts, capture issues, and scan warnings |
 
 Each raw record includes method, URL, resource type, repeated/blank query values,
 request headers/body, status, response headers/body, UTC start time, Playwright
 timing, total duration, error, and truncation flags. Durations and timing offsets
 are milliseconds; Playwright's `startTime` is an epoch timestamp in milliseconds.
 Unavailable timing phases remain `-1`; unfinished requests may have no duration.
+Requests still awaiting a response retain the headers and body available at arrival.
+Full headers (including cookies) are added after completion so pending network
+metadata cannot block arrival listeners. A scan can finish before a slow API
+responds; increasing `wait` extends observation but does not guarantee a response.
+The summary labels missing status codes `Not captured`, lists each capture issue,
+and includes origins so third-party traffic is identifiable.
 HTTP error responses are captured normally. Redirect hops are individual records;
 the browser may not expose a redirect response body. Headers use Playwright's
 combined dictionary representation, so duplicate header lines are not retained.
@@ -178,3 +184,10 @@ timings that naturally vary). Chromium must be installed for these tests; missin
 browser binaries fail visibly instead of silently skipping acceptance checks.
 
 Users are responsible for following the terms of service of the sites they scan.
+
+Captures describe traffic observed in the browser during the scan. Framework page
+prefetches and analytics can use fetch/XHR too; use domain/path filters to focus on
+your API. Calls made by a website's server to another server are outside this
+browser capture, and endpoints that were never requested cannot be inferred from
+a single page load. Phase 2 auto-browsing will expand browser coverage, not expose
+unobserved server-side traffic.

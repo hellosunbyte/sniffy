@@ -58,6 +58,11 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/slow":
             time.sleep(0.3)
             content_type, body = "text/html", PAGE
+        elif path == "/pending":
+            content_type, body = "text/html", b"<script>fetch('/api/delayed-headers')</script>"
+        elif path == "/api/delayed-headers":
+            time.sleep(1)
+            body = b'{"ok":true}'
         elif path == "/api/abort":
             self.connection.shutdown(socket.SHUT_RDWR)
             self.connection.close()

@@ -25,18 +25,28 @@ def summary_markdown(result: ScanResult) -> str:
         "",
         f"Source: {_cell(result.url)}",
         "",
-        "| Method | Path template | Params | Status codes | Count |",
-        "| --- | --- | --- | --- | --- |",
+        f"Recorded requests: {len(result.raw)}; endpoint groups: {len(result.endpoints)}.",
+        "",
+        "| Method | Origins | Path template | Params | Status codes | Count |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
     for endpoint in result.endpoints:
         values = [
             endpoint.method,
+            ", ".join(endpoint.origins),
             endpoint.path_template,
             ", ".join(endpoint.query_params),
-            ", ".join(map(str, endpoint.status_codes)),
+            ", ".join(map(str, endpoint.status_codes)) or "Not captured",
             str(endpoint.count),
         ]
         lines.append("| " + " | ".join(map(_cell, values)) + " |")
+    issues = [request for request in result.raw if request.error]
+    if issues:
+        lines.extend(["", "## Capture issues", ""])
+        lines.extend(
+            f"- {_cell(request.method)} {_cell(request.url)}: {_cell(request.error or '')}"
+            for request in issues
+        )
     if result.warnings:
         lines.extend(["", "## Warnings", ""] + [f"- {_cell(w)}" for w in result.warnings])
     return "\n".join(lines) + "\n"
