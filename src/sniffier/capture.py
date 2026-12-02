@@ -35,7 +35,20 @@ class NetworkRecorder:
         self.max_body_bytes = max_body_bytes
         self.records: dict[Request, RawRequest] = {}
         self.completed: set[Request] = set()
+        self.processing: set[Request] = set()
         self.active = True
+
+    @property
+    def pending(self) -> set[Request]:
+        """Requests with unfinished network activity or capture callbacks."""
+        return (set(self.records) - self.completed) | self.processing
+
+    @staticmethod
+    def _issue(record: RawRequest, message: str) -> None:
+        if not record.error:
+            record.error = message
+        elif message not in record.error:
+            record.error += " " + message
 
     def attach(self, context: BrowserContext) -> None:
         # Context listeners also capture popups and newly opened pages.
@@ -64,7 +77,7 @@ class NetworkRecorder:
                 self.max_body_bytes,
             )
         except Error:
-            record.error = "Request metadata was unavailable."
+            self._issue(record, "Request metadata was unavailable.")
 
     def on_response(self, response: Response) -> None:
         record = self.records.get(response.request)
@@ -74,7 +87,7 @@ class NetworkRecorder:
         try:
             record.response_headers = dict(response.headers)
         except Error:
-            record.error = "Response headers were unavailable."
+            self._issue(record, "Response headers were unavailable.")
 
     def _timing(self, request: Request, record: RawRequest) -> None:
         try:
@@ -94,41 +107,66 @@ class NetworkRecorder:
         if record is None or not self.active:
             return
         self.completed.add(request)
+        self.processing.add(request)
         self._timing(request, record)
-        # Enrich only completed requests, after their network metadata is available.
         try:
-            record.request_headers = request.all_headers()
+            self._enrich(request, record)
+        finally:
+            self.processing.discard(request)
+
+    def _enrich(self, request: Request, record: RawRequest) -> None:
+        # Sync Playwright calls can yield to the caller and resume after shutdown.
+        # Never publish late metadata into a result that has already been frozen.
+        try:
+            headers = request.all_headers()
+            if not self.active:
+                return
+            record.request_headers = headers
         except Error:
-            record.error = "Full request headers were unavailable; retained initial headers."
+            if not self.active:
+                return
+            self._issue(record, "Full request headers were unavailable; retained initial headers.")
         try:
             response = request.response()
+            if not self.active:
+                return
             if response is not None:
                 try:
-                    record.response_headers = response.all_headers()
+                    headers = response.all_headers()
+                    if not self.active:
+                        return
+                    record.response_headers = headers
                 except Error:
-                    record.error = (
-                        "Full response headers were unavailable; retained initial headers."
+                    if not self.active:
+                        return
+                    self._issue(
+                        record, "Full response headers were unavailable; retained initial headers."
                     )
+                body = response.body()
+                if not self.active:
+                    return
                 record.response_body, record.response_body_truncated = decode_body(
-                    response.body(),
+                    body,
                     record.response_headers.get("content-type", ""),
                     self.max_body_bytes,
                 )
         except Error:
-            record.error = "Response body was unavailable."
+            if self.active:
+                self._issue(record, "Response body was unavailable.")
 
     def on_failed(self, request: Request) -> None:
         record = self.records.get(request)
         if record is not None and self.active:
             self.completed.add(request)
             self._timing(request, record)
-            record.error = request.failure or "Request failed."
+            self._issue(record, request.failure or "Request failed.")
 
     def finish(self) -> list[RawRequest]:
         self.active = False
         for request, record in self.records.items():
             self._timing(request, record)
             if request not in self.completed:
-                pending = "Request was still in flight when capture stopped."
-                record.error = f"{record.error} {pending}" if record.error else pending
-        return list(self.records.values())
+                self._issue(record, "Request was still in flight when capture stopped.")
+            elif request in self.processing:
+                self._issue(record, "Response capture was still in progress when capture stopped.")
+        return [record.model_copy(deep=True) for record in self.records.values()]

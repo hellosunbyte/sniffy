@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -56,20 +57,29 @@ class Endpointer:
         wait: float = 5,
         timeout: float = 30,
         idle_timeout: float = 5,
+        drain_timeout: float = 10,
         stop: Callable[[], bool] | None = None,
     ) -> ScanResult:
         """Capture one page; headed mode waits for Enter (or a supplied stop callback).
 
-        Timeouts and wait are seconds. In headed mode stop is polled on the
+        Timeouts and wait are seconds. drain_timeout bounds a final wait for
+        selected requests still in progress; zero disables that final wait.
+        In headed mode stop is polled on the
         calling thread while Playwright continues to process browser events.
         Use this synchronous SDK outside an already running asyncio loop.
         """
         parts = urlsplit(url)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
             raise ValueError("url must be an absolute HTTP or HTTPS URL")
-        for name, value in (("wait", wait), ("timeout", timeout), ("idle_timeout", idle_timeout)):
-            if not math.isfinite(value) or value < 0 or (name != "wait" and value == 0):
-                bound = "nonnegative" if name == "wait" else "positive"
+        for name, value in (
+            ("wait", wait),
+            ("timeout", timeout),
+            ("idle_timeout", idle_timeout),
+            ("drain_timeout", drain_timeout),
+        ):
+            positive = name in {"timeout", "idle_timeout"}
+            if not math.isfinite(value) or value < 0 or (positive and value == 0):
+                bound = "positive" if positive else "nonnegative"
                 raise ValueError(f"{name} must be finite and {bound}")
         started = datetime.now(timezone.utc)
         warnings: list[str] = []
@@ -85,7 +95,13 @@ class Endpointer:
                     recorder.attach(context)
                     page = context.new_page()
                     try:
-                        page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
+                        navigation = page.goto(
+                            url,
+                            wait_until="domcontentloaded",
+                            timeout=timeout * 1000,
+                        )
+                        if navigation is not None and navigation.status >= 400:
+                            warnings.append(f"Page navigation returned HTTP {navigation.status}.")
                     except TimeoutError:
                         warnings.append("Navigation timed out; captured available traffic.")
                     except Error:
@@ -106,6 +122,12 @@ class Endpointer:
                             warnings.append("Page closed; preserved captured traffic.")
                     if not headless:
                         self._browse(context, stop)
+                    self._drain(context, recorder, drain_timeout)
+                    if recorder.pending:
+                        warnings.append(
+                            f"{len(recorder.pending)} selected request(s) remained incomplete "
+                            f"after the final {drain_timeout:g}-second wait."
+                        )
                     raw = recorder.finish()
                 finally:
                     browser.close()
@@ -133,6 +155,29 @@ class Endpointer:
             warnings=warnings,
             redacted=self.redact,
         )
+
+    @staticmethod
+    def _drain(context: BrowserContext, recorder: NetworkRecorder, timeout: float) -> None:
+        # A fixed deadline and target set prevent polling/streaming traffic from
+        # extending a scan indefinitely. Filters apply before requests enter this set.
+        targets = recorder.pending.copy()
+        deadline = time.monotonic() + timeout
+        while targets & recorder.pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            browser = context.browser
+            if browser is not None and not browser.is_connected():
+                return
+            pages = [page for page in context.pages if not page.is_closed()]
+            if not pages:
+                return
+            try:
+                pages[0].wait_for_timeout(min(remaining * 1000, 50))
+            except Error:
+                if pages[0].is_closed() or (browser is not None and not browser.is_connected()):
+                    continue
+                raise
 
     @staticmethod
     def _browse(context: BrowserContext, stop: Callable[[], bool] | None) -> None:

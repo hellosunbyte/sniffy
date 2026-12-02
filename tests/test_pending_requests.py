@@ -74,7 +74,12 @@ def test_metadata_issue_does_not_hide_pending_state() -> None:
 
 
 def test_pending_request_has_headers_and_an_explicit_incomplete_reason(local_site: str) -> None:
-    result = Endpointer().capture(local_site + "/pending", idle_timeout=0.1, wait=0)
+    result = Endpointer().capture(
+        local_site + "/pending",
+        idle_timeout=0.1,
+        wait=0,
+        drain_timeout=0,
+    )
     (record,) = result.raw
     assert record.url.endswith("/api/delayed-headers")
     assert record.status is None
@@ -101,7 +106,12 @@ def test_summary_explains_missing_status_and_names_the_origin(
     local_site: str,
     tmp_path: Path,
 ) -> None:
-    result = Endpointer().capture(local_site + "/pending", idle_timeout=0.1, wait=0)
+    result = Endpointer().capture(
+        local_site + "/pending",
+        idle_timeout=0.1,
+        wait=0,
+        drain_timeout=0,
+    )
     result.save(tmp_path)
     summary = (tmp_path / "summary.md").read_text()
     assert local_site in summary
