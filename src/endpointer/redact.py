@@ -28,15 +28,18 @@ _ASSIGNMENT = re.compile(
     re.I,
 )
 _URL = re.compile(r"https?://[^\s\"'<>]+")
+_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.I)
 
 
-def redact_url(url: str) -> str:
+def redact_url(url: str, *, _depth: int = 0) -> str:
+    if _depth >= 8:
+        return MASK
     parts = urlsplit(url)
     # Strip userinfo; preserve bracketed IPv6 and explicit ports.
     netloc = parts.netloc.rsplit("@", 1)[-1]
     query = urlencode(
         [
-            (key, MASK if _KEY.search(key) else redact_text(value))
+            (key, MASK if _KEY.search(key) else _redact_string(value, _depth + 1))
             for key, value in parse_qsl(parts.query, keep_blank_values=True)
         ]
     )
@@ -44,8 +47,13 @@ def redact_url(url: str) -> str:
 
 
 def redact_text(value: str) -> str:
-    value = _TOKEN.sub(MASK, value)
+    value = _TOKEN.sub(lambda m: m[0] if _UUID.fullmatch(m[0]) else MASK, value)
     return _ASSIGNMENT.sub(lambda m: m[1] + MASK, value)
+
+
+def _redact_string(value: str, depth: int) -> str:
+    value = _URL.sub(lambda m: redact_url(m[0], _depth=depth), value)
+    return redact_text(value)
 
 
 def redact_value(value: Any, key: str = "") -> Any:
@@ -56,8 +64,7 @@ def redact_value(value: Any, key: str = "") -> Any:
     if isinstance(value, list):
         return [redact_value(item) for item in value]
     if isinstance(value, str):
-        value = _URL.sub(lambda m: redact_url(m[0]), value)
-        return redact_text(value)
+        return _redact_string(value, 0)
     return value
 
 
