@@ -25,7 +25,7 @@ SDK caller / Typer CLI
           |
     endpoint grouping
           |
-   ScanResult -> JSON / Markdown
+   ScanResult -> JSON / Markdown / plain URLs
 ```
 
 `monitor.py` owns configuration, argument validation, lifecycle, bounded waits,
@@ -42,8 +42,13 @@ Arrival listeners read cached headers and body data without awaiting full-header
 network metadata, which can remain pending until browser shutdown. Completed
 requests are then enriched with full headers; failures preserve initial metadata.
 An earlier metadata issue never suppresses the unfinished-request label at shutdown.
-At shutdown, records still in flight are marked incomplete before the browser
-closes. Sync event handlers need no asynchronous task-draining mechanism. Interactive
+After the configured observation period, a bounded final wait follows the selected
+requests already in progress, including callbacks still collecting response data.
+The target set and deadline are fixed; new polling traffic does not reset them.
+Requests left in flight or response capture left in progress are explicitly marked
+incomplete. Frozen result copies are made before browser close, and callbacks check
+capture state after yielding Playwright calls so late metadata cannot mutate them.
+Interactive
 input runs in a daemon thread while the main thread keeps Playwright processing
 events; an injectable stop callback supports embedding.
 Closing one tab keeps the loop running while other tabs remain open; browser
@@ -67,7 +72,10 @@ and examples preserve request arrival order.
 
 `models.py` exposes Pydantic `RawRequest`, `Endpoint`, and `ScanResult`.
 `output.py` writes JSON arrays and a Markdown table with origins and explicit
-missing-status labels, followed by per-request capture issues. Full result model serialization
+missing-status labels, followed by per-request capture issues. `urls.txt` contains
+sorted unique origin + path-template URLs across all groups, without query strings,
+methods, or bodies. Multiple methods on the same URL share one plain-list entry.
+Full result model serialization
 also preserves scan metadata for applications needing to restore a result.
 
 ## Tradeoffs and limits
@@ -133,13 +141,11 @@ the existing `endpoints.json` array and validate generated documents in local te
 
 ## Branch and validation workflow
 
-The stack is `dev -> feat/phase1-core -> feat/phase1-validation-docs ->
-chore/rename-sniffier`. Each branch has its own PR **targeting `dev`**. Later PRs
-include earlier branches' commits until they are merged; merge in order and update
-the remaining branches after a squash merge if necessary to remove duplicated
-history. The rename replaces the provisional `sniffy-endpointer` distribution and
-`endpointer` Python namespace before publication. No PR is merged automatically by
-this implementation task.
+The initial stack (`feat/phase1-core`, `feat/phase1-validation-docs`, and
+`chore/rename-sniffier`) and the subsequent capture-diagnostics fix were merged into
+`dev`. New fixes branch from the current `dev` and open a PR **targeting `dev`**.
+When stacking unmerged branches, merge in order and update later branches after a
+squash merge if necessary to remove duplicated history. No PR is merged automatically.
 
 Unit tests cover filtering, redaction and grouping. Integration tests run against a
 threaded localhost HTTP server with known endpoints; real Chromium is required.

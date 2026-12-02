@@ -12,24 +12,23 @@ implemented; [architecture.md](architecture.md) describes the Phase 2 roadmap.
 
 ## Install
 
-From a local checkout:
+From a local checkout, using Python 3.10+ (for example, Python 3.12):
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
 playwright install chromium
 ```
 
-From Git (after the implementation is merged to `dev`):
+From the current `dev` branch:
 
 ```bash
 python -m pip install 'git+https://github.com/hellosunbyte/sniffy.git@dev'
 playwright install chromium
 ```
 
-To install this stacked implementation before merge, replace `@dev` with
-`@chore/rename-sniffier`. Linux CI may need
+To test an unmerged change, replace `@dev` with its branch name. Linux CI may need
 `playwright install --with-deps chromium`. On Windows, activate with
 `.venv\Scripts\activate`. Browser installation is separate from package installation.
 
@@ -43,13 +42,27 @@ end = Endpointer(
     resource_types=["xhr", "fetch"],
     redact=True,
 )
-result = end.capture("https://example.com", headless=True, wait=5)
+result = end.capture("https://example.com", headless=True, wait=5, drain_timeout=10)
 
 for endpoint in result.endpoints:
     print(endpoint.method, endpoint.path_template, endpoint.query_params, endpoint.count)
 
 result.save("output")
 ```
+
+This runs without terminal input. `output/urls.txt` contains one unique full
+endpoint URL per line, without methods, query values, headers, or response bodies.
+Numeric IDs and other recognized dynamic segments appear as `{id}`, consistent
+with `endpoints.json`. For example:
+
+```text
+https://api.example.com/users/{id}
+https://api.example.com/users/{id}/orders
+```
+
+The file uses the same filters as the capture. To focus on a known API host and
+omit frontend prefetches and third-party traffic, set `domains=["api.example.com"]`
+while still passing the website's page URL to `capture`.
 
 `Monitor` is an alias of `Endpointer`. `RawRequest`, `Endpoint`, `ScanResult`, and
 `CaptureError` are also exported. Models are Pydantic v2 models; use
@@ -86,6 +99,7 @@ sniffier scan https://example.com --include '*/api/*' --exclude-domain metrics.e
 sniffier scan https://example.com --resource-type fetch --resource-type xhr --resource-type document
 sniffier scan https://example.com --max-body-bytes 262144 --max-examples 2
 sniffier scan https://example.com --timeout 20 --idle-timeout 3 --wait 2
+sniffier scan https://example.com --drain-timeout 15
 sniffier scan https://example.com --no-redact
 sniffier scan --help
 ```
@@ -94,7 +108,11 @@ Headless capture is the default. `--interactive` selects a visible browser and
 terminal Enter control. Supplying both `--interactive` and `--headless` is an error.
 All time options are in seconds. Navigation waits for DOM content, then waits up
 to `--idle-timeout` (default 5 seconds) for network idle, then adds `--wait` (default
-5 seconds). Pages that never become idle still complete. Navigation timeouts
+5 seconds). Before closing the browser, Sniffier waits up to `--drain-timeout`
+(default 10 seconds) for selected requests already in progress and their response
+capture to finish. This wait has a fixed deadline; recurring traffic cannot extend
+it indefinitely. `--drain-timeout 0` disables the final wait. Closing all browser
+tabs ends observation immediately. Pages that never become idle still complete. Navigation timeouts
 (default 30 seconds) and failures produce warnings and preserve available traffic.
 Browser startup/runtime failures raise `CaptureError` in the SDK and exit nonzero
 in the CLI. Errors distinguish launch failures, runtime failures, and use inside
@@ -110,17 +128,19 @@ These options filter recorded traffic; they do not prevent requests from being s
 
 The same options are available as SDK constructor arguments: `domains`,
 `exclude_domains`, `include`, `exclude`, `resource_types`, `redact`, `max_body_bytes`,
-and `max_examples`. `capture` accepts `wait`, `timeout`, and `idle_timeout`.
+and `max_examples`. `capture` accepts `wait`, `timeout`, `idle_timeout`, and
+`drain_timeout`.
 
 ## Output and behavior
 
-`result.save(directory)` creates or overwrites three UTF-8 files:
+`result.save(directory)` creates or overwrites four UTF-8 files:
 
 | File | Contents |
 | --- | --- |
 | `endpoints.json` | Array of grouped endpoints with origins, query examples, statuses, counts, and 1–3 request examples |
 | `raw.json` | Array of every selected request, including failed and unfinished requests |
 | `summary.md` | Method, origins, path template, query names, status codes, counts, capture issues, and scan warnings |
+| `urls.txt` | Sorted unique full endpoint URLs with path templates; no query strings or metadata |
 
 Each raw record includes method, URL, resource type, repeated/blank query values,
 request headers/body, status, response headers/body, UTC start time, Playwright
@@ -129,10 +149,14 @@ are milliseconds; Playwright's `startTime` is an epoch timestamp in milliseconds
 Unavailable timing phases remain `-1`; unfinished requests may have no duration.
 Requests still awaiting a response retain the headers and body available at arrival.
 Full headers (including cookies) are added after completion so pending network
-metadata cannot block arrival listeners. A scan can finish before a slow API
-responds; increasing `wait` extends observation but does not guarantee a response.
+metadata cannot block arrival listeners. The final wait also tracks callbacks
+still collecting response data. Returned results are frozen copies, so callbacks
+resuming during browser shutdown cannot modify a saved snapshot. A scan can finish
+before an API responds even after the final wait; increasing `wait` or
+`drain_timeout` extends observation but does not guarantee a server response.
 The summary labels missing status codes `Not captured`, lists each capture issue,
-and includes origins so third-party traffic is identifiable.
+and includes origins so third-party traffic is identifiable. It also reports
+missing statuses, capture issues, and truncated response-body counts.
 HTTP error responses are captured normally. Redirect hops are individual records;
 the browser may not expose a redirect response body. Headers use Playwright's
 combined dictionary representation, so duplicate header lines are not retained.
@@ -178,8 +202,9 @@ python -m build
 
 Tests use an ephemeral Python HTTP server on `127.0.0.1`; they never scan external
 sites. Browser integration tests cover fetch/XHR, path templates, filters, JSON and
-form bodies, failed requests, redirects, truncation, timeouts, interactive event
-processing, output redaction, and SDK/CLI parity (excluding capture timestamps and
+form bodies, failed requests, redirects, truncation, timeouts, delayed response
+headers/bodies, bounded final waits, shutdown races, interactive event processing,
+plain URL output, output redaction, and SDK/CLI parity (excluding capture timestamps and
 timings that naturally vary). Chromium must be installed for these tests; missing
 browser binaries fail visibly instead of silently skipping acceptance checks.
 
