@@ -74,10 +74,13 @@ class Endpointer:
         started = datetime.now(timezone.utc)
         warnings: list[str] = []
         recorder = NetworkRecorder(self.filters, self.max_body_bytes)
+        stage = "starting Playwright"
         try:
             with sync_playwright() as playwright:
+                stage = "launching Chromium"
                 browser = playwright.chromium.launch(headless=headless)
                 try:
+                    stage = "capturing traffic"
                     context = browser.new_context()
                     recorder.attach(context)
                     page = context.new_page()
@@ -106,10 +109,19 @@ class Endpointer:
                     raw = recorder.finish()
                 finally:
                     browser.close()
-        except Error:
-            raise CaptureError(
-                "Browser capture failed. Run 'playwright install chromium' and retry."
-            ) from None
+        except Error as error:
+            if "inside the asyncio loop" in str(error):
+                message = (
+                    "The synchronous SDK cannot run inside an asyncio loop. "
+                    "Use 'await asyncio.to_thread(end.capture, url)' instead."
+                )
+            elif stage == "launching Chromium":
+                message = "Could not launch Chromium. Run 'playwright install chromium' and retry."
+            else:
+                message = (
+                    f"Browser capture failed while {stage}; check for a closed or crashed browser."
+                )
+            raise CaptureError(message) from None
         if self.redact:
             raw = [redact_request(request) for request in raw]
         return ScanResult(
@@ -146,7 +158,13 @@ class Endpointer:
             try:
                 pages[0].wait_for_timeout(100)
             except Error:
-                break
+                browser = context.browser
+                if browser is not None and not browser.is_connected():
+                    break
+                if not any(not page.is_closed() for page in context.pages):
+                    break
+                if not pages[0].is_closed():
+                    raise
 
 
 Monitor = Endpointer

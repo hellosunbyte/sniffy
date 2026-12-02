@@ -89,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps({"ok": True, "access_token": "response-secret"}).encode()
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Set-Cookie", "session=cookie-secret; HttpOnly")
+        self.send_header("Set-Cookie", "session=cookie-secret; Path=/; HttpOnly")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         try:

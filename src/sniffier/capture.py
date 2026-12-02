@@ -18,11 +18,14 @@ def decode_body(body: bytes | None, content_type: str, limit: int) -> tuple[Any,
     truncated = len(body) > limit
     text = body[:limit].decode("utf-8", errors="replace")
     if not truncated:
-        try:
-            return json.loads(text), False
-        except (ValueError, RecursionError):
-            if "application/x-www-form-urlencoded" in content_type:
-                return parse_qs(text, keep_blank_values=True), False
+        media_type = content_type.partition(";")[0].strip().lower()
+        if media_type == "application/x-www-form-urlencoded":
+            return parse_qs(text, keep_blank_values=True), False
+        if media_type.endswith(("/json", "+json")) or text.lstrip().startswith(("{", "[")):
+            try:
+                return json.loads(text), False
+            except (ValueError, RecursionError):
+                pass
     return text, truncated
 
 
@@ -31,6 +34,7 @@ class NetworkRecorder:
         self.filters = filters
         self.max_body_bytes = max_body_bytes
         self.records: dict[Request, RawRequest] = {}
+        self.completed: set[Request] = set()
         self.active = True
 
     def attach(self, context: BrowserContext) -> None:
@@ -87,6 +91,7 @@ class NetworkRecorder:
         record = self.records.get(request)
         if record is None or not self.active:
             return
+        self.completed.add(request)
         self._timing(request, record)
         try:
             response = request.response()
@@ -102,6 +107,7 @@ class NetworkRecorder:
     def on_failed(self, request: Request) -> None:
         record = self.records.get(request)
         if record is not None and self.active:
+            self.completed.add(request)
             self._timing(request, record)
             record.error = request.failure or "Request failed."
 
@@ -109,6 +115,6 @@ class NetworkRecorder:
         self.active = False
         for request, record in self.records.items():
             self._timing(request, record)
-            if record.duration_ms is None and record.error is None:
+            if request not in self.completed and record.error is None:
                 record.error = "Request was still in flight when capture stopped."
         return list(self.records.values())

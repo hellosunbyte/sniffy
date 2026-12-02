@@ -36,10 +36,14 @@ normalization, redaction, or serialization logic lives in the CLI.
 `capture.py` listens at browser-context scope so popups are included. Request
 arrival creates a record; response arrival adds status/headers; request completion
 adds a bounded retained body and timing. Failed requests preserve their metadata.
+Completion is tracked by finished/failed events, independently of timing fields
+that may be unavailable for completed requests.
 At shutdown, records still in flight are marked incomplete before the browser
 closes. Sync event handlers need no asynchronous task-draining mechanism. Interactive
 input runs in a daemon thread while the main thread keeps Playwright processing
 events; an injectable stop callback supports embedding.
+Closing one tab keeps the loop running while other tabs remain open; browser
+disconnects and closure of all pages end interactive capture.
 
 `filters.py` applies type, domain, and URL rules to original URLs. Filtering controls
 what is retained, not what the website sends. Exclusions take precedence. Domain
