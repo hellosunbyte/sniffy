@@ -11,9 +11,9 @@ from typing import Any
 import pytest
 from playwright.sync_api import sync_playwright
 
-from endpointer import CaptureError, Endpointer, ScanResult
-from endpointer.capture import decode_body
-from endpointer.monitor import Monitor
+from sniffier import CaptureError, Endpointer, ScanResult
+from sniffier.capture import decode_body
+from sniffier.monitor import Monitor
 
 EXPECTED = {
     ("GET", "/api/users/{id}"),
@@ -93,7 +93,9 @@ def comparable(endpoints: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return endpoints
 
 
-@pytest.mark.parametrize(("command", "redact"), [("endpointer", True), ("sniffy", False)])
+@pytest.mark.parametrize(
+    ("command", "redact"), [("sniffier", True), ("endpointer", True), ("sniffy", False)]
+)
 def test_cli_and_library_match(
     local_site: str,
     tmp_path: Path,
@@ -146,7 +148,7 @@ def test_page_closing_during_initial_wait_preserves_traffic(
 ) -> None:
     from playwright.sync_api import Request
 
-    from endpointer.capture import NetworkRecorder
+    from sniffier.capture import NetworkRecorder
 
     original = NetworkRecorder.on_finished
 
@@ -163,8 +165,8 @@ def test_page_closing_during_initial_wait_preserves_traffic(
 
 def test_interactive_event_pump_captures_manual_navigation(local_site: str) -> None:
     # Exercise the same interactive loop in a headless test browser.
-    from endpointer.capture import NetworkRecorder
-    from endpointer.filters import CaptureFilter
+    from sniffier.capture import NetworkRecorder
+    from sniffier.filters import CaptureFilter
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -186,8 +188,8 @@ def test_interactive_event_pump_captures_manual_navigation(local_site: str) -> N
 
 
 def test_enter_wait_keeps_capturing(local_site: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    from endpointer.capture import NetworkRecorder
-    from endpointer.filters import CaptureFilter
+    from sniffier.capture import NetworkRecorder
+    from sniffier.filters import CaptureFilter
 
     def enter(prompt: str) -> str:
         threading.Event().wait(0.4)
@@ -206,8 +208,8 @@ def test_enter_wait_keeps_capturing(local_site: str, monkeypatch: pytest.MonkeyP
 
 
 def test_unfinished_stream_retains_metadata(local_site: str) -> None:
-    from endpointer.capture import NetworkRecorder
-    from endpointer.filters import CaptureFilter
+    from sniffier.capture import NetworkRecorder
+    from sniffier.filters import CaptureFilter
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -230,7 +232,7 @@ def test_startup_error_is_sanitized(monkeypatch: pytest.MonkeyPatch, local_site:
     def fail() -> None:
         raise Error("Failure including secret: https://example.com/?token=private")
 
-    monkeypatch.setattr("endpointer.monitor.sync_playwright", fail)
+    monkeypatch.setattr("sniffier.monitor.sync_playwright", fail)
     with pytest.raises(CaptureError, match="starting Playwright") as caught:
         Endpointer().capture(local_site)
     assert "private" not in str(caught.value)
@@ -239,7 +241,7 @@ def test_startup_error_is_sanitized(monkeypatch: pytest.MonkeyPatch, local_site:
 def test_cli_invalid_arguments() -> None:
     from typer.testing import CliRunner
 
-    from endpointer.cli import app
+    from sniffier.cli import app
 
     runner = CliRunner()
     assert runner.invoke(app, ["scan", "not-a-url"]).exit_code == 1

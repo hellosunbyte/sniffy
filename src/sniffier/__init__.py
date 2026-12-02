@@ -1,4 +1,4 @@
-"""Sniffy: discover the endpoints used by a website."""
+"""Sniffier: discover the endpoints used by a website."""
 
 from .models import Endpoint, RawRequest, ScanResult
 from .monitor import CaptureError, Endpointer, Monitor

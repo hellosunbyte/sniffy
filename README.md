@@ -1,15 +1,14 @@
-# Sniffy
+# Sniffier
 
-Discover the API endpoints a website calls while loading or browsing it. Sniffy uses
+Discover the API endpoints a website calls while loading or browsing it. Sniffier uses
 Playwright Chromium to capture fetch/XHR traffic, groups duplicate endpoints, and
 writes redacted JSON plus a readable Markdown summary.
 
-Requires **Python 3.10+**. The distribution is named **`sniffy-endpointer`** because
-[`sniffy` is already taken on PyPI](https://pypi.org/project/sniffy/). The proposed
-name returned HTTP 404 from PyPI's project API on December 2, 2026; it has not been
-reserved or published. Import `endpointer`; either `endpointer` or `sniffy` runs
-the CLI. Phase 1 is implemented; [architecture.md](architecture.md) describes the
-Phase 2 roadmap.
+Requires **Python 3.10+**. The distribution and Python import are **`sniffier`**;
+run `sniffier` for the CLI. `endpointer` and `sniffy` remain command aliases.
+PyPI's project API and Simple Index both returned HTTP 404 for `sniffier` on
+December 2, 2026; the name has not been reserved or published. Phase 1 is
+implemented; [architecture.md](architecture.md) describes the Phase 2 roadmap.
 
 ## Install
 
@@ -30,14 +29,14 @@ playwright install chromium
 ```
 
 To install this stacked implementation before merge, replace `@dev` with
-`@feat/phase1-validation-docs`. Linux CI may need
+`@chore/rename-sniffier`. Linux CI may need
 `playwright install --with-deps chromium`. On Windows, activate with
 `.venv\Scripts\activate`. Browser installation is separate from package installation.
 
 ## Library
 
 ```python
-from endpointer import Endpointer
+from sniffier import Endpointer
 
 end = Endpointer(
     domains=["example.com"],
@@ -59,7 +58,7 @@ snapshot including scan metadata, serialize the result itself:
 
 ```python
 from pathlib import Path
-from endpointer import ScanResult
+from sniffier import ScanResult
 
 Path("snapshot.json").write_text(result.model_dump_json(indent=2), encoding="utf-8")
 restored = ScanResult.model_validate_json(Path("snapshot.json").read_text(encoding="utf-8"))
@@ -80,15 +79,15 @@ persisting authentication across captures is not part of Phase 1.
 ## CLI
 
 ```bash
-endpointer scan https://example.com -o output/ --headless --wait 5
-endpointer scan https://example.com --interactive
-sniffy scan https://example.com --domain api.example.com --exclude '*/analytics/*'
-endpointer scan https://example.com --include '*/api/*' --exclude-domain metrics.example.com
-endpointer scan https://example.com --resource-type fetch --resource-type xhr --resource-type document
-endpointer scan https://example.com --max-body-bytes 262144 --max-examples 2
-endpointer scan https://example.com --timeout 20 --idle-timeout 3 --wait 2
-endpointer scan https://example.com --no-redact
-endpointer scan --help
+sniffier scan https://example.com -o output/ --headless --wait 5
+sniffier scan https://example.com --interactive
+sniffier scan https://example.com --domain api.example.com --exclude '*/analytics/*'
+sniffier scan https://example.com --include '*/api/*' --exclude-domain metrics.example.com
+sniffier scan https://example.com --resource-type fetch --resource-type xhr --resource-type document
+sniffier scan https://example.com --max-body-bytes 262144 --max-examples 2
+sniffier scan https://example.com --timeout 20 --idle-timeout 3 --wait 2
+sniffier scan https://example.com --no-redact
+sniffier scan --help
 ```
 
 Headless capture is the default. `--interactive` selects a visible browser and
@@ -139,7 +138,7 @@ insensitive. Other bodies are UTF-8 text with replacement characters for invalid
 Retained bodies are truncated after 1 MiB by default, before parsing. When
 redaction is enabled, truncated bodies are fully masked because partial data can
 hide the name of a secret field. Playwright buffers a completed response before
-Sniffy truncates it, so this limit bounds retained output, **not peak browser memory**.
+Sniffier truncates it, so this limit bounds retained output, **not peak browser memory**.
 Streaming requests still in flight when capture stops retain their available
 metadata and an explanatory error instead of waiting indefinitely for their bodies.
 

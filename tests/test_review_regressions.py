@@ -7,11 +7,11 @@ import pytest
 from playwright.sync_api import Error, Request
 from typer.testing import CliRunner
 
-from endpointer import CaptureError, Endpointer, RawRequest
-from endpointer.capture import NetworkRecorder, decode_body
-from endpointer.cli import app
-from endpointer.filters import CaptureFilter
-from endpointer.redact import MASK, redact_request, redact_url, redact_value
+from sniffier import CaptureError, Endpointer, RawRequest
+from sniffier.capture import NetworkRecorder, decode_body
+from sniffier.cli import app
+from sniffier.filters import CaptureFilter
+from sniffier.redact import MASK, redact_request, redact_url, redact_value
 
 
 @pytest.mark.parametrize("outcome", ["finished", "failed", "pending"])
@@ -98,7 +98,7 @@ def test_capture_errors_distinguish_failures(stage: str, monkeypatch: pytest.Mon
         playwright.chromium.launch.side_effect = failure
     else:
         playwright.chromium.launch.return_value.new_context.side_effect = failure
-    monkeypatch.setattr("endpointer.monitor.sync_playwright", lambda: manager)
+    monkeypatch.setattr("sniffier.monitor.sync_playwright", lambda: manager)
     with pytest.raises(CaptureError) as caught:
         Endpointer().capture("https://example.com")
     message = str(caught.value)

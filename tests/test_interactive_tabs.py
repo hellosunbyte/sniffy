@@ -5,9 +5,9 @@ from unittest.mock import MagicMock
 import pytest
 from playwright.sync_api import BrowserContext, Error, Page, Request, sync_playwright
 
-from endpointer.capture import NetworkRecorder
-from endpointer.filters import CaptureFilter
-from endpointer.monitor import Monitor
+from sniffier.capture import NetworkRecorder
+from sniffier.filters import CaptureFilter
+from sniffier.monitor import Monitor
 
 
 def test_closing_first_tab_keeps_recording_second_tab(local_site: str) -> None:

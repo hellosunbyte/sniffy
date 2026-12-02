@@ -14,7 +14,7 @@ app = typer.Typer(no_args_is_help=True, help="Discover the API endpoints a websi
 
 @app.callback()
 def main() -> None:
-    """Sniffy endpoint discovery."""
+    """Sniffier endpoint discovery."""
 
 
 @app.command()

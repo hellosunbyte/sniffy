@@ -1,4 +1,4 @@
-from endpointer.filters import CaptureFilter
+from sniffier.filters import CaptureFilter
 
 
 def test_defaults() -> None:
