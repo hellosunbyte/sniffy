@@ -38,6 +38,10 @@ arrival creates a record; response arrival adds status/headers; request completi
 adds a bounded retained body and timing. Failed requests preserve their metadata.
 Completion is tracked by finished/failed events, independently of timing fields
 that may be unavailable for completed requests.
+Arrival listeners read cached headers and body data without awaiting full-header
+network metadata, which can remain pending until browser shutdown. Completed
+requests are then enriched with full headers; failures preserve initial metadata.
+An earlier metadata issue never suppresses the unfinished-request label at shutdown.
 At shutdown, records still in flight are marked incomplete before the browser
 closes. Sync event handlers need no asynchronous task-draining mechanism. Interactive
 input runs in a daemon thread while the main thread keeps Playwright processing
@@ -62,7 +66,8 @@ sorting applies to endpoints, origins, status codes, and query names. Raw record
 and examples preserve request arrival order.
 
 `models.py` exposes Pydantic `RawRequest`, `Endpoint`, and `ScanResult`.
-`output.py` writes JSON arrays and a Markdown table. Full result model serialization
+`output.py` writes JSON arrays and a Markdown table with origins and explicit
+missing-status labels, followed by per-request capture issues. Full result model serialization
 also preserves scan metadata for applications needing to restore a result.
 
 ## Tradeoffs and limits
