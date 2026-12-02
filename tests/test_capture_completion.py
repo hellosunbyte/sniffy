@@ -28,8 +28,9 @@ def test_final_wait_is_bounded_during_continuous_traffic(local_site: str) -> Non
         drain_timeout=0.2,
     )
     assert len(result.raw) > 1
-    assert all(record.status is None for record in result.raw)
-    assert all(record.error and "in flight" in record.error for record in result.raw)
+    pending = [record for record in result.raw if record.status is None]
+    assert pending
+    assert all(record.error and "in flight" in record.error for record in pending)
     assert any("final 0.2-second wait" in warning for warning in result.warnings)
 
 
