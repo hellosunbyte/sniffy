@@ -1,0 +1,139 @@
+# Sniffy architecture
+
+## Phase 1: implemented
+
+The distribution is `sniffy-endpointer`; the public Python namespace is
+`endpointer`. The product/repository name remains Sniffy. Python 3.10+ and Pydantic
+v2 are required. `py.typed` ships with the wheel. Both console entry points call
+the same Typer application.
+
+The dependency flow is:
+
+```text
+SDK caller / Typer CLI
+          |
+     Endpointer.capture
+          |
+   isolated Chromium context
+          |
+  NetworkRecorder + CaptureFilter
+          |
+  bounded body decoding + timing
+          |
+     secret redaction
+          |
+    endpoint grouping
+          |
+   ScanResult -> JSON / Markdown
+```
+
+`monitor.py` owns configuration, argument validation, lifecycle, bounded waits,
+interactive input, and result assembly. The CLI parses arguments, selects the mode,
+calls the SDK, saves, and displays the result or error. No browser, filtering,
+normalization, redaction, or serialization logic lives in the CLI.
+
+`capture.py` listens at browser-context scope so popups are included. Request
+arrival creates a record; response arrival adds status/headers; request completion
+adds a bounded retained body and timing. Failed requests preserve their metadata.
+Completion is tracked by finished/failed events, independently of timing fields
+that may be unavailable for completed requests.
+At shutdown, records still in flight are marked incomplete before the browser
+closes. Sync event handlers need no asynchronous task-draining mechanism. Interactive
+input runs in a daemon thread while the main thread keeps Playwright processing
+events; an injectable stop callback supports embedding.
+Closing one tab keeps the loop running while other tabs remain open; browser
+disconnects and closure of all pages end interactive capture.
+
+`filters.py` applies type, domain, and URL rules to original URLs. Filtering controls
+what is retained, not what the website sends. Exclusions take precedence. Domain
+matching requires a hostname boundary to avoid matching attacker-controlled suffixes.
+
+`redact.py` makes copies and masks structured secret fields, URLs, forms, free-text
+assignments and recognizable token values. Truncated bodies are masked entirely
+with redaction enabled. Both raw and grouped results are safe by the same heuristic;
+the unredacted event data stays inside the capture pipeline. Custom input models
+constructed by callers are serialized as supplied; `save()` does not silently
+reapply redaction or override an explicit `redact=False` capture.
+
+`normalize.py` groups by method + templated path and retains all origins, merged
+query names, bounded query examples, statuses and request examples. Deterministic
+sorting applies to endpoints, origins, status codes, and query names. Raw records
+and examples preserve request arrival order.
+
+`models.py` exposes Pydantic `RawRequest`, `Endpoint`, and `ScanResult`.
+`output.py` writes JSON arrays and a Markdown table. Full result model serialization
+also preserves scan metadata for applications needing to restore a result.
+
+## Tradeoffs and limits
+
+- Each capture owns a new browser/context; no browser session is shared across calls.
+- The synchronous SDK must run in a worker thread within asyncio applications.
+- One captured request is retained once; endpoints hold deep copies of at most three
+  examples. Total capture memory grows with the number of requests.
+- Playwright buffers response bodies before application truncation. The 1 MiB
+  limit bounds retained bytes, not transport buffering or peak browser memory.
+- Path and secret detection are heuristics. Repeated `{id}` placeholders are suitable
+  for grouping but will need distinct names when generating valid OpenAPI paths.
+- Response bodies for redirects, caches, opaque responses, and browser failures can
+  be unavailable. This is represented per record instead of losing the whole scan.
+- Snapshot timestamps and timings are expected to differ between captures. Tests
+  compare endpoint content after omitting those nondeterministic fields.
+- Endpoint identity currently spans origins; Phase 2 comparison/export must retain
+  origin context to avoid incorrectly combining incompatible response shapes.
+
+## Phase 2: future work, not shipped
+
+No `crawl`, `watch`, `export`, `compare`, or `Diff` API is exposed in Phase 1.
+They should extend the library first and receive thin CLI wrappers afterward.
+
+### Auto-browse (`crawl.py`)
+
+Accept one start URL or a list, visit each page, scroll incrementally to the bottom,
+wait, and optionally follow same-domain links. Use a breadth-first queue, canonical
+visited URLs, an explicit depth, and a strict maximum page count. Apply a polite
+2-second inter-page delay by default, configurable by the user. Restrict traversal
+to HTTP(S), deduplicate fragments, handle navigation failures per page, and bound
+infinite-scroll work. Reuse one owned capture context per crawl so authenticated
+interactive state can survive between pages, and distinguish crawl scope from
+recording filters. Attach network listeners only once per context.
+
+### Comparison and watch (`diff.py`)
+
+Add `Diff` models and `Endpointer.compare(old_result, new_result)`. Report new and
+removed endpoints, newly seen parameter names, and changed JSON response shapes.
+Shape inference should compare types, nested object properties, array elements,
+nullability and optional fields, with bounded depth/sample counts. Compare sanitized
+snapshots, distinguishing unavailable/truncated bodies from meaningful shape changes.
+Sampled traffic cannot prove an endpoint has been removed; label this as unobserved
+in the latest scan. Keep origin context, exclude volatile values, and version the
+snapshot schema.
+
+`watch` should parse intervals such as `1h`, prevent overlapping runs, preserve the
+last successful baseline, and write UTC timestamped snapshots and diffs to separate
+directories. Add cancellation, failure backoff, and tests with an injected clock;
+do not make the CLI the scheduler or comparison engine.
+
+### Export (`output.py` or dedicated exporter modules)
+
+HAR export should translate raw request/response timing and payload metadata to
+HAR 1.2, retaining redaction and truncation indicators. If exact browser HAR is
+offered, route it through the same redaction policy before writing it.
+
+Basic OpenAPI 3.0 export should use origins as servers, emit unique parameter names
+for repeated path IDs, infer query parameters and JSON response schemas, mark
+heuristic guesses, and include status-specific examples. Merge compatible samples
+without treating a small observed sample as a complete contract. Support loading
+the existing `endpoints.json` array and validate generated documents in local tests.
+
+## Branch and validation workflow
+
+Phase 1 uses `dev -> feat/phase1-core -> feat/phase1-validation-docs`.
+Each implementation branch has its own PR **targeting `dev`**. The second PR
+includes the first branch's commits until the first is merged; merge in order and
+update the second branch after a squash merge if necessary to remove duplicated
+history. No PR is merged automatically by this implementation task.
+
+Unit tests cover filtering, redaction and grouping. Integration tests run against a
+threaded localhost HTTP server with known endpoints; real Chromium is required.
+CI runs Ruff, strict mypy, the full test suite, and a wheel/sdist build on supported
+Python versions. No test depends on a public website or third-party API.

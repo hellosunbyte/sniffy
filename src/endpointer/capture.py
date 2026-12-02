@@ -109,8 +109,7 @@ class NetworkRecorder:
         if record is not None and self.active:
             self.completed.add(request)
             self._timing(request, record)
-            # Browser failure text can embed sensitive URLs; use a stable description.
-            record.error = "Request failed."
+            record.error = request.failure or "Request failed."
 
     def finish(self) -> list[RawRequest]:
         self.active = False

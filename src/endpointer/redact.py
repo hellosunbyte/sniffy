@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 from .models import RawRequest
 
@@ -16,14 +16,15 @@ _KEY = re.compile(
 )
 _TOKEN = re.compile(
     r"\b(?:Bearer|Basic)\s+[^\s,;\"'<>]+|"
-    r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b|"
-    r"\b(?:sk|pk)[-_][A-Za-z0-9_-]{16,}\b|"
-    r"\b(?=[A-Za-z0-9_-]{32,}\b)(?=[A-Za-z0-9_-]*[A-Za-z])"
-    r"(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]+\b",
+    r"(?<![A-Za-z0-9_-])(?:"
+    r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|"
+    r"(?:sk|pk)[-_][A-Za-z0-9_-]{16,}|[a-f0-9]{32,}|"
+    r"(?=[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-]))(?=[A-Za-z0-9_-]*[A-Za-z])"
+    r"(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])",
     re.I,
 )
 _ASSIGNMENT = re.compile(
-    r"([\"']?(?:[\w-]*(?:token|secret|password|api[-_]?key|authorization|cookie)"
+    r"(?<![\w-])([\"']?(?:[\w-]*(?:token|secret|password|api[-_]?key|authorization|cookie)"
     r"[\w-]*|key)[\"']?\s*[:=]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s&;,}]+)",
     re.I,
 )
@@ -34,7 +35,10 @@ _UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.I)
 def redact_url(url: str, *, _depth: int = 0) -> str:
     if _depth >= 8:
         return MASK
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return MASK
     # Strip userinfo; preserve bracketed IPv6 and explicit ports.
     netloc = parts.netloc.rsplit("@", 1)[-1]
     query = urlencode(
@@ -43,7 +47,11 @@ def redact_url(url: str, *, _depth: int = 0) -> str:
             for key, value in parse_qsl(parts.query, keep_blank_values=True)
         ]
     )
-    return urlunsplit((parts.scheme, netloc, redact_text(parts.path), query, ""))
+    path = "/".join(
+        MASK if redact_text(unquote(segment)) != unquote(segment) else segment
+        for segment in parts.path.split("/")
+    )
+    return urlunsplit((parts.scheme, netloc, path, query, ""))
 
 
 def redact_text(value: str) -> str:

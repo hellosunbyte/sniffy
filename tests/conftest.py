@@ -1,0 +1,114 @@
+"""All browser tests use an ephemeral localhost server; no external sites."""
+
+from __future__ import annotations
+
+import json
+import socket
+import threading
+import time
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+import pytest
+
+PAGE = b"""<!doctype html><html><body><h1>Fixture</h1><script>
+const calls = [
+  fetch('/api/users/123?page=1&page=2&token=query-secret', {
+    headers: {'Authorization': 'Bearer auth-secret', 'X-API-Key': 'header-secret'}
+  }),
+  fetch('/api/users/456?sort=name'),
+  fetch('/api/uuid/550e8400-e29b-41d4-a716-446655440000'),
+  fetch('/api/hash/abcdef0123456789'),
+  fetch('/api/posts/this-is-a-very-long-human-readable-post-slug'),
+  fetch('/api/plain'), fetch('/api/large'), fetch('/api/missing'),
+  fetch('/api/echo', {method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({name:'Alice',password:'body-secret',nested:{token:'nested-secret'}})}),
+  fetch('/api/form', {method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+    body:'name=Alice&api_key=form-secret'}),
+  fetch('/api/abort').catch(() => {}), fetch('/api/redirect'),
+  new Promise(resolve => { const xhr = new XMLHttpRequest();
+    xhr.open('GET', '/api/xhr'); xhr.onloadend = resolve; xhr.send(); })
+];
+Promise.allSettled(calls).then(() => document.title = 'done');
+</script></body></html>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def date_time_string(self, timestamp: float | None = None) -> str:
+        return "Mon, 01 Jan 2024 00:00:00 GMT"
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+    def do_GET(self) -> None:
+        self.respond()
+
+    def do_POST(self) -> None:
+        self.respond()
+
+    def respond(self) -> None:
+        path = urlsplit(self.path).path
+        status, content_type = 200, "application/json"
+        if path == "/":
+            content_type, body = "text/html", PAGE
+        elif path == "/poll":
+            content_type = "text/html"
+            body = b"<script>setInterval(() => fetch('/api/tick'), 75)</script>"
+        elif path == "/slow":
+            time.sleep(0.3)
+            content_type, body = "text/html", PAGE
+        elif path == "/api/abort":
+            self.connection.shutdown(socket.SHUT_RDWR)
+            self.connection.close()
+            return
+        elif path == "/stream":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            self.wfile.write(b'{"data":')
+            self.wfile.flush()
+            time.sleep(1)
+            return
+        elif path == "/api/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/api/final")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        elif path == "/api/large":
+            body = json.dumps({"password": "huge-secret", "data": "x" * 4096}).encode()
+        elif path == "/api/plain":
+            content_type, body = "text/plain", b"plain response"
+        elif path in {"/api/echo", "/api/form"}:
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            content_type = self.headers.get("Content-Type", "")
+        else:
+            status = 404 if path == "/api/missing" else 200
+            body = json.dumps({"ok": True, "access_token": "response-secret"}).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Set-Cookie", "session=cookie-secret; Path=/; HttpOnly")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+@pytest.fixture(scope="session")
+def local_site() -> Iterator[str]:
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 128
+
+    server = Server(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

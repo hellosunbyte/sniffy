@@ -51,3 +51,23 @@ def test_truncated_bodies_are_fully_masked() -> None:
 
 def test_url_retains_repeated_blank_query_values() -> None:
     assert redact_url("https://example.com/?q=&q=hello") == "https://example.com/?q=&q=hello"
+
+
+def test_malformed_urls_in_bodies_do_not_break_redaction() -> None:
+    assert redact_value({"message": "invalid URL https://[broken"}) == {
+        "message": "invalid URL " + MASK
+    }
+
+
+def test_encoded_path_tokens_and_relative_urls() -> None:
+    secret = "sk-abcdefghijklmnopqrstuv"
+    encoded = "".join(f"%{ord(char):02x}" for char in secret)
+    assert secret not in redact_url(f"https://example.com/{encoded}")
+    assert encoded not in redact_url(f"https://example.com/{encoded}")
+    assert "private" not in redact_value("/callback?token=private&ok=1")
+
+
+def test_large_nonsecret_text_is_preserved() -> None:
+    # Token and assignment detection must handle maximum-size non-JSON bodies.
+    value = "x-" * (1024 * 512)
+    assert redact_value(value) == value

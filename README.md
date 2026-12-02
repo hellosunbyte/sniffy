@@ -1,0 +1,181 @@
+# Sniffy
+
+Discover the API endpoints a website calls while loading or browsing it. Sniffy uses
+Playwright Chromium to capture fetch/XHR traffic, groups duplicate endpoints, and
+writes redacted JSON plus a readable Markdown summary.
+
+Requires **Python 3.10+**. The distribution is named **`sniffy-endpointer`** because
+[`sniffy` is already taken on PyPI](https://pypi.org/project/sniffy/). The proposed
+name returned HTTP 404 from PyPI's project API on December 2, 2026; it has not been
+reserved or published. Import `endpointer`; either `endpointer` or `sniffy` runs
+the CLI. Phase 1 is implemented; [architecture.md](architecture.md) describes the
+Phase 2 roadmap.
+
+## Install
+
+From a local checkout:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev]'
+playwright install chromium
+```
+
+From Git (after the implementation is merged to `dev`):
+
+```bash
+python -m pip install 'git+https://github.com/hellosunbyte/sniffy.git@dev'
+playwright install chromium
+```
+
+To install this stacked implementation before merge, replace `@dev` with
+`@feat/phase1-validation-docs`. Linux CI may need
+`playwright install --with-deps chromium`. On Windows, activate with
+`.venv\Scripts\activate`. Browser installation is separate from package installation.
+
+## Library
+
+```python
+from endpointer import Endpointer
+
+end = Endpointer(
+    domains=["example.com"],
+    resource_types=["xhr", "fetch"],
+    redact=True,
+)
+result = end.capture("https://example.com", headless=True, wait=5)
+
+for endpoint in result.endpoints:
+    print(endpoint.method, endpoint.path_template, endpoint.query_params, endpoint.count)
+
+result.save("output")
+```
+
+`Monitor` is an alias of `Endpointer`. `RawRequest`, `Endpoint`, `ScanResult`, and
+`CaptureError` are also exported. Models are Pydantic v2 models; use
+`model_dump(mode="json")` or `model_dump_json()` for serialization. To retain a full
+snapshot including scan metadata, serialize the result itself:
+
+```python
+from pathlib import Path
+from endpointer import ScanResult
+
+Path("snapshot.json").write_text(result.model_dump_json(indent=2), encoding="utf-8")
+restored = ScanResult.model_validate_json(Path("snapshot.json").read_text(encoding="utf-8"))
+```
+
+For manual browsing, call `end.capture(url, headless=False, wait=0)`. Browse in the
+visible browser and press Enter in the terminal to finish and save the returned
+result. The SDK pumps browser events while waiting, including traffic from popups
+and other pages in the same context. Closing all tabs also ends interactive capture.
+Applications can supply a nonblocking `stop: Callable[[], bool]` instead of terminal
+input; it is checked approximately every 100 ms on the calling thread.
+
+The SDK is synchronous. Inside an asyncio application, use `await asyncio.to_thread(
+end.capture, url, headless=True)` so Playwright runs outside the active event loop.
+Each call starts a fresh browser context; interactive sign-in is possible, but
+persisting authentication across captures is not part of Phase 1.
+
+## CLI
+
+```bash
+endpointer scan https://example.com -o output/ --headless --wait 5
+endpointer scan https://example.com --interactive
+sniffy scan https://example.com --domain api.example.com --exclude '*/analytics/*'
+endpointer scan https://example.com --include '*/api/*' --exclude-domain metrics.example.com
+endpointer scan https://example.com --resource-type fetch --resource-type xhr --resource-type document
+endpointer scan https://example.com --max-body-bytes 262144 --max-examples 2
+endpointer scan https://example.com --timeout 20 --idle-timeout 3 --wait 2
+endpointer scan https://example.com --no-redact
+endpointer scan --help
+```
+
+Headless capture is the default. `--interactive` selects a visible browser and
+terminal Enter control. Supplying both `--interactive` and `--headless` is an error.
+All time options are in seconds. Navigation waits for DOM content, then waits up
+to `--idle-timeout` (default 5 seconds) for network idle, then adds `--wait` (default
+5 seconds). Pages that never become idle still complete. Navigation timeouts
+(default 30 seconds) and failures produce warnings and preserve available traffic.
+Browser startup/runtime failures raise `CaptureError` in the SDK and exit nonzero
+in the CLI. Errors distinguish launch failures, runtime failures, and use inside
+an active asyncio loop without exposing original error text that may contain secrets.
+
+Domain, pattern, and resource options are repeatable. Domains match an exact
+hostname and its subdomains, ignoring case and ports; use hostnames without a scheme
+or path. Globs match the full original URL (including its query), are case sensitive,
+and use Python `fnmatch` semantics; `*` also matches `/`. Exclusions win over
+inclusions. Resource types default to `xhr` and `fetch`; supplying resource types
+replaces the default list. Use `--resource-type '*'` for all HTTP(S) types.
+These options filter recorded traffic; they do not prevent requests from being sent.
+
+The same options are available as SDK constructor arguments: `domains`,
+`exclude_domains`, `include`, `exclude`, `resource_types`, `redact`, `max_body_bytes`,
+and `max_examples`. `capture` accepts `wait`, `timeout`, and `idle_timeout`.
+
+## Output and behavior
+
+`result.save(directory)` creates or overwrites three UTF-8 files:
+
+| File | Contents |
+| --- | --- |
+| `endpoints.json` | Array of grouped endpoints with origins, query examples, statuses, counts, and 1–3 request examples |
+| `raw.json` | Array of every selected request, including failed and unfinished requests |
+| `summary.md` | Method, path template, query names, status codes, and counts, plus scan warnings |
+
+Each raw record includes method, URL, resource type, repeated/blank query values,
+request headers/body, status, response headers/body, UTC start time, Playwright
+timing, total duration, error, and truncation flags. Durations and timing offsets
+are milliseconds; Playwright's `startTime` is an epoch timestamp in milliseconds.
+Unavailable timing phases remain `-1`; unfinished requests may have no duration.
+HTTP error responses are captured normally. Redirect hops are individual records;
+the browser may not expose a redirect response body. Headers use Playwright's
+combined dictionary representation, so duplicate header lines are not retained.
+
+JSON media types (including `+json`) are parsed when valid. Objects/arrays are also
+recognized in mislabeled bodies; non-JSON scalars such as `text/plain` `null` stay
+text. URL-encoded forms become dictionaries of value lists. Media types are case
+insensitive. Other bodies are UTF-8 text with replacement characters for invalid bytes.
+Retained bodies are truncated after 1 MiB by default, before parsing. When
+redaction is enabled, truncated bodies are fully masked because partial data can
+hide the name of a secret field. Playwright buffers a completed response before
+Sniffy truncates it, so this limit bounds retained output, **not peak browser memory**.
+Streaming requests still in flight when capture stops retain their available
+metadata and an explanatory error instead of waiting indefinitely for their bodies.
+
+Grouping uses uppercase method plus path template. Numeric segments, UUIDs,
+hex strings of at least 16 characters, and slugs of at least 32 characters containing
+a hyphen or underscore become `{id}`. Masked token path segments also become `{id}`.
+The same method/path on multiple hosts shares a group whose `origins` lists each
+host. Query names merge across requests; each retains up to `max_examples` unique
+values (default 3, allowed 1–3). Heuristics may group a static hash-like route as an ID.
+
+Secret masking is enabled before results leave the SDK: authorization and cookie
+headers, API keys, password/token/session fields, URL credentials, and recognizable
+token-like values are replaced by `[REDACTED]`. URLs in headers/bodies are sanitized
+too, and URL fragments are removed. Masking is heuristic and can also mask ordinary
+long identifiers. Standard UUID identifiers are preserved unless they occur in a
+secret field or authorization value. Nested URLs in query values are sanitized,
+with a bounded nesting depth. Review output before sharing it. `redact=False` / `--no-redact`
+preserves the original captured values.
+
+## Development
+
+```bash
+python -m pip install -e '.[dev]'
+playwright install chromium
+pytest -q
+ruff check src tests
+ruff format --check src tests
+mypy
+python -m build
+```
+
+Tests use an ephemeral Python HTTP server on `127.0.0.1`; they never scan external
+sites. Browser integration tests cover fetch/XHR, path templates, filters, JSON and
+form bodies, failed requests, redirects, truncation, timeouts, interactive event
+processing, output redaction, and SDK/CLI parity (excluding capture timestamps and
+timings that naturally vary). Chromium must be installed for these tests; missing
+browser binaries fail visibly instead of silently skipping acceptance checks.
+
+Users are responsible for following the terms of service of the sites they scan.
