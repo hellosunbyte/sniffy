@@ -65,6 +65,12 @@ def test_no_redact_and_custom_types(local_site: str) -> None:
     assert not any(r.resource_type == "xhr" for r in result.raw)
     assert "body-secret" in result.model_dump_json()
     assert "cookie-secret" in result.model_dump_json()
+    cookies = {
+        r.request_headers.get("cookie")
+        for r in result.raw
+        if r.resource_type == "fetch" and r.status is not None
+    }
+    assert cookies == {"session=cookie-secret"}
     large = next(r for r in result.raw if r.url.endswith("/api/large"))
     assert len(large.response_body.encode()) <= 1024
     assert large.response_body_truncated
@@ -218,14 +224,14 @@ def test_unfinished_stream_retains_metadata(local_site: str) -> None:
         browser.close()
 
 
-def test_launch_error_is_actionable(monkeypatch: pytest.MonkeyPatch, local_site: str) -> None:
+def test_startup_error_is_sanitized(monkeypatch: pytest.MonkeyPatch, local_site: str) -> None:
     from playwright.sync_api import Error
 
     def fail() -> None:
         raise Error("Failure including secret: https://example.com/?token=private")
 
     monkeypatch.setattr("endpointer.monitor.sync_playwright", fail)
-    with pytest.raises(CaptureError, match="playwright install chromium") as caught:
+    with pytest.raises(CaptureError, match="starting Playwright") as caught:
         Endpointer().capture(local_site)
     assert "private" not in str(caught.value)
 

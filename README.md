@@ -97,7 +97,9 @@ All time options are in seconds. Navigation waits for DOM content, then waits up
 to `--idle-timeout` (default 5 seconds) for network idle, then adds `--wait` (default
 5 seconds). Pages that never become idle still complete. Navigation timeouts
 (default 30 seconds) and failures produce warnings and preserve available traffic.
-Browser launch failures raise `CaptureError` in the SDK and exit nonzero in the CLI.
+Browser startup/runtime failures raise `CaptureError` in the SDK and exit nonzero
+in the CLI. Errors distinguish launch failures, runtime failures, and use inside
+an active asyncio loop without exposing original error text that may contain secrets.
 
 Domain, pattern, and resource options are repeatable. Domains match an exact
 hostname and its subdomains, ignoring case and ports; use hostnames without a scheme
@@ -130,8 +132,10 @@ HTTP error responses are captured normally. Redirect hops are individual records
 the browser may not expose a redirect response body. Headers use Playwright's
 combined dictionary representation, so duplicate header lines are not retained.
 
-JSON bodies are parsed when valid; URL-encoded forms become dictionaries of value
-lists. Other bodies are UTF-8 text with replacement characters for invalid bytes.
+JSON media types (including `+json`) are parsed when valid. Objects/arrays are also
+recognized in mislabeled bodies; non-JSON scalars such as `text/plain` `null` stay
+text. URL-encoded forms become dictionaries of value lists. Media types are case
+insensitive. Other bodies are UTF-8 text with replacement characters for invalid bytes.
 Retained bodies are truncated after 1 MiB by default, before parsing. When
 redaction is enabled, truncated bodies are fully masked because partial data can
 hide the name of a secret field. Playwright buffers a completed response before
@@ -150,7 +154,9 @@ Secret masking is enabled before results leave the SDK: authorization and cookie
 headers, API keys, password/token/session fields, URL credentials, and recognizable
 token-like values are replaced by `[REDACTED]`. URLs in headers/bodies are sanitized
 too, and URL fragments are removed. Masking is heuristic and can also mask ordinary
-long identifiers; review output before sharing it. `redact=False` / `--no-redact`
+long identifiers. Standard UUID identifiers are preserved unless they occur in a
+secret field or authorization value. Nested URLs in query values are sanitized,
+with a bounded nesting depth. Review output before sharing it. `redact=False` / `--no-redact`
 preserves the original captured values.
 
 ## Development

@@ -158,7 +158,13 @@ class Endpointer:
             try:
                 pages[0].wait_for_timeout(100)
             except Error:
-                break
+                browser = context.browser
+                if browser is not None and not browser.is_connected():
+                    break
+                if not any(not page.is_closed() for page in context.pages):
+                    break
+                if not pages[0].is_closed():
+                    raise
 
 
 Monitor = Endpointer
