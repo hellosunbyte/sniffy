@@ -84,6 +84,24 @@ and other pages in the same context. Closing all tabs also ends interactive capt
 Applications can supply a nonblocking `stop: Callable[[], bool]` instead of terminal
 input; it is checked approximately every 100 ms on the calling thread.
 
+For automatic capture with installed Google Chrome, run the
+[Python example](examples/capture_chrome.py) from this checkout after installation:
+
+```bash
+python examples/capture_chrome.py http://localhost:8000 -o output/
+# To run without a browser window:
+python examples/capture_chrome.py http://localhost:8000 --headless -o output/
+```
+
+The example uses `channel="chrome"`, a separate persistent profile at
+`~/.sniffier/chrome-profile` (override with `--profile DIR`), and records all HTTP(S)
+resource types. It waits for navigation and settling plus five seconds, then saves
+and closes automatically using `stop=lambda: True`; no terminal Enter or manual
+browsing is needed. Chrome supplies its browser headers and JavaScript properties;
+it remains an automated browser and may differ from your regular Chrome session.
+Captured requests and headers are in `output/raw.json`. A blocked capture is saved
+and exits with code 3, matching the CLI.
+
 The SDK is synchronous. Inside an asyncio application, use `await asyncio.to_thread(
 end.capture, url, headless=True)` so Playwright runs outside the active event loop.
 Each call starts a fresh browser context; interactive sign-in is possible, but
