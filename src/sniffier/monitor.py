@@ -140,6 +140,7 @@ class Endpointer:
         url: str,
         *,
         headless: bool = True,
+        interactive: bool | None = None,
         wait: float = 5,
         timeout: float = 30,
         idle_timeout: float = 5,
@@ -148,7 +149,11 @@ class Endpointer:
         solve_timeout: float = 120,
         stop: Callable[[], bool] | None = None,
     ) -> ScanResult:
-        """Capture one page; headed mode waits for Enter (or a supplied stop callback).
+        """Capture one page, optionally waiting for manual browsing.
+
+        interactive=False finishes automatically, including with headless=False.
+        If omitted, interactive defaults to not headless for backward compatibility.
+        interactive=True requires headless=False and waits for Enter or stop.
 
         Timeouts and wait are seconds. drain_timeout bounds a final wait for
         selected requests still in progress; zero disables that final wait.
@@ -156,13 +161,17 @@ class Endpointer:
         it does not, the result's ``blocked`` names it. With solve_challenges,
         a blocked headless scan is retried once in a visible browser, waiting up
         to solve_timeout for a person to complete the check.
-        In headed mode stop is polled on the
+        In interactive mode stop is polled on the
         calling thread while Playwright continues to process browser events.
         Use this synchronous SDK outside an already running asyncio loop.
         """
         parts = urlsplit(url)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
             raise ValueError("url must be an absolute HTTP or HTTPS URL")
+        if interactive is None:
+            interactive = not headless
+        if interactive and headless:
+            raise ValueError("interactive capture requires headless=False")
         for name, value in (
             ("wait", wait),
             ("timeout", timeout),
@@ -187,7 +196,7 @@ class Endpointer:
         attempt = self._attempt(
             url,
             headless=headless,
-            browse=not headless,
+            browse=interactive,
             challenge_timeout=challenge_timeout,
             stop=stop,
             **timing,

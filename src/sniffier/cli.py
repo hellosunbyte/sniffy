@@ -27,6 +27,9 @@ def scan(
     output: Annotated[Path, typer.Option("--output", "-o")] = Path("output"),
     interactive: Annotated[bool, typer.Option("--interactive", help="Browse until Enter.")] = False,
     headless: Annotated[bool, typer.Option("--headless", help="Use an invisible browser.")] = False,
+    headed: Annotated[
+        bool, typer.Option("--headed", help="Use a visible browser and finish automatically.")
+    ] = False,
     wait: Annotated[float, typer.Option(min=0, help="Extra wait in seconds.")] = 5,
     timeout: Annotated[float, typer.Option(min=0.001, help="Navigation timeout in seconds.")] = 30,
     idle_timeout: Annotated[
@@ -84,8 +87,8 @@ def scan(
     ] = 120,
 ) -> None:
     """Capture a page and write JSON, Markdown, and a plain URL list."""
-    if interactive and headless:
-        raise typer.BadParameter("Choose --interactive or --headless.")
+    if sum((interactive, headless, headed)) > 1:
+        raise typer.BadParameter("Choose only one of --interactive, --headless, or --headed.")
     handler = logging.StreamHandler()
     handler.setFormatter(logging.Formatter("%(message)s"))
     logging.getLogger("sniffier").addHandler(handler)
@@ -111,7 +114,8 @@ def scan(
         )
         result = monitor.capture(
             url,
-            headless=not interactive,
+            headless=not (interactive or headed),
+            interactive=interactive,
             wait=wait,
             timeout=timeout,
             idle_timeout=idle_timeout,

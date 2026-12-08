@@ -33,6 +33,13 @@ interactive input, and result assembly. The CLI parses arguments, selects the mo
 calls the SDK, saves, and displays the result or error. No browser, filtering,
 normalization, redaction, or serialization logic lives in the CLI.
 
+Browser visibility and manual browsing are independent: CLI `--headed` maps to
+SDK `capture(headless=False, interactive=False)` and finishes automatically after
+the observation and drain waits. `--interactive` maps to both a visible browser
+and manual browsing. Omitting the SDK's `interactive` argument retains its original
+default of manual browsing when `headless=False`. Installed Chrome is selected
+with `channel="chrome"` / `--channel chrome` in any mode.
+
 `access.py` holds pure, unit-tested access rules: block detection from the main
 document's status, headers, and a small set of page markers; `Retry-After`
 handling; robots.txt evaluation; and host matching for allowlist headers. It never

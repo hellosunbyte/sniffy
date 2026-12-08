@@ -84,34 +84,40 @@ and other pages in the same context. Closing all tabs also ends interactive capt
 Applications can supply a nonblocking `stop: Callable[[], bool]` instead of terminal
 input; it is checked approximately every 100 ms on the calling thread.
 
-For automatic capture with installed Google Chrome, run the
-[Python example](examples/capture_chrome.py) from this checkout after installation:
+Automatic capture with installed Google Chrome is available directly in the CLI:
 
 ```bash
-python examples/capture_chrome.py http://localhost:8000 -o output/
+sniffier scan http://localhost:8000 --channel chrome --headed -o output/
 # To run without a browser window:
-python examples/capture_chrome.py http://localhost:8000 --headless -o output/
+sniffier scan http://localhost:8000 --channel chrome --headless -o output/
 ```
 
-The example uses `channel="chrome"`, a separate persistent profile at
-`~/.sniffier/chrome-profile` (override with `--profile DIR`), and records all HTTP(S)
-resource types. It waits for navigation and settling plus five seconds, then saves
-and closes automatically using `stop=lambda: True`; no terminal Enter or manual
-browsing is needed. Chrome supplies its browser headers and JavaScript properties;
-it remains an automated browser and may differ from your regular Chrome session.
-Captured requests and headers are in `output/raw.json`. A blocked capture is saved
-and exits with code 3, matching the CLI.
+Both modes load the page, observe traffic, save, and close without terminal input.
+Add `--profile ~/.sniffier/chrome-profile` to reuse a separate browser profile and
+`--resource-type '*'` to record all HTTP(S) resource types. Chrome must be installed;
+it supplies its browser headers and JavaScript properties, while remaining an
+automated browser that may differ from your regular Chrome session. Captured
+requests and headers are in `output/raw.json`.
+
+The SDK supports automatic visible capture without a stop callback:
+
+```python
+scanner = Endpointer(channel="chrome", profile="/tmp/sniffier-chrome-profile")
+result = scanner.capture("http://localhost:8000", headless=False, interactive=False, wait=5)
+result.save("output")
+```
 
 The SDK is synchronous. Inside an asyncio application, use `await asyncio.to_thread(
 end.capture, url, headless=True)` so Playwright runs outside the active event loop.
-Each call starts a fresh browser context; interactive sign-in is possible, but
-persisting authentication across captures is not part of Phase 1.
+Each call starts a browser context; `profile` or `storage_state` can preserve
+authentication across captures.
 
 ## CLI
 
 ```bash
 sniffier scan https://example.com -o output/ --headless --wait 5
 sniffier scan https://example.com --interactive
+sniffier scan https://example.com --channel chrome --headed
 sniffier scan https://example.com --domain api.example.com --exclude '*/analytics/*'
 sniffier scan https://example.com --include '*/api/*' --exclude-domain metrics.example.com
 sniffier scan https://example.com --resource-type fetch --resource-type xhr --resource-type document
@@ -127,8 +133,11 @@ sniffier scan https://example.com --solve-challenges --challenge-timeout 20
 sniffier scan --help
 ```
 
-Headless capture is the default. `--interactive` selects a visible browser and
-terminal Enter control. Supplying both `--interactive` and `--headless` is an error.
+Headless capture is the default. `--headed` selects a visible browser that finishes
+automatically. `--interactive` selects a visible browser and terminal Enter control.
+These three mode flags are mutually exclusive. In the SDK, `interactive=False`
+enables automatic capture with either value of `headless`; omitting `interactive`
+preserves the existing behavior of waiting for Enter when `headless=False`.
 All time options are in seconds. Navigation waits for DOM content, then waits up
 to `--idle-timeout` (default 5 seconds) for network idle, then adds `--wait` (default
 5 seconds). Before closing the browser, Sniffier waits up to `--drain-timeout`
@@ -153,8 +162,8 @@ The same options are available as SDK constructor arguments: `domains`,
 `exclude_domains`, `include`, `exclude`, `resource_types`, `redact`, `max_body_bytes`,
 `max_examples`, `channel`, `profile`, `storage_state`, `save_storage_state`, `headers`,
 `header_domains`, `respect_robots`, `retries`, and `solve_challenges`. `capture`
-accepts `wait`, `timeout`, `idle_timeout`, `drain_timeout`, `challenge_timeout`, and
-`solve_timeout`.
+accepts `headless`, `interactive`, `stop`, `wait`, `timeout`, `idle_timeout`,
+`drain_timeout`, `challenge_timeout`, and `solve_timeout`.
 
 ## Bot protection and polite access
 
