@@ -25,6 +25,15 @@ def summary_markdown(result: ScanResult) -> str:
         "",
         f"Source: {_cell(result.url)}",
         "",
+        *(
+            [
+                f"**Blocked by bot protection: {_cell(result.blocked)}.** "
+                "The endpoint list below is likely incomplete.",
+                "",
+            ]
+            if result.blocked
+            else []
+        ),
         f"Recorded requests: {len(result.raw)}; endpoint groups: {len(result.endpoints)}.",
         "",
         f"Requests without a captured status: {sum(r.status is None for r in result.raw)}; "

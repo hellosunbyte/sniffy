@@ -2,23 +2,85 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import math
+import os
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
-from playwright.sync_api import BrowserContext, Error, TimeoutError, sync_playwright
+from playwright.sync_api import (
+    BrowserContext,
+    Error,
+    Page,
+    Response,
+    Route,
+    TimeoutError,
+    sync_playwright,
+)
 
+from .access import (
+    PAGE_SIGNALS,
+    RETRY_STATUSES,
+    detect_block,
+    host_matches,
+    retry_delay,
+    robots_allows,
+    robots_url,
+    validate_header,
+    vendor_challenge,
+)
 from .capture import NetworkRecorder
 from .filters import CaptureFilter
-from .models import ScanResult
+from .models import RawRequest, ScanResult
 from .normalize import group_requests
-from .redact import redact_request, redact_url
+from .redact import MASK, redact_request, redact_url
+
+logger = logging.getLogger("sniffier")
+
+_ROBOTS_MAX_BYTES = 500 * 1024
 
 
 class CaptureError(RuntimeError):
     """A browser could not be started or a capture could not be completed."""
+
+
+@dataclass
+class _Attempt:
+    raw: list[RawRequest]
+    warnings: list[str]
+    blocked: str | None
+
+
+class _Document:
+    """Status and headers of the page's latest main-frame document response."""
+
+    def __init__(self, page: Page) -> None:
+        self.page = page
+        self.status: int | None = None
+        self.headers: dict[str, str] = {}
+        page.on("response", self._on_response)
+
+    def _on_response(self, response: Response) -> None:
+        try:
+            if response.request.is_navigation_request() and response.frame == self.page.main_frame:
+                self.status, self.headers = response.status, dict(response.headers)
+        except Error:
+            pass
+
+    def blocked(self) -> str | None:
+        """Raises playwright Error while the page is navigating."""
+        return detect_block(self.status, self.headers, self.page.evaluate(PAGE_SIGNALS))
+
+
+def _connected(context: BrowserContext) -> bool:
+    browser = context.browser
+    return browser is None or browser.is_connected()
 
 
 class Endpointer:
@@ -33,11 +95,26 @@ class Endpointer:
         redact: bool = True,
         max_body_bytes: int = 1024 * 1024,
         max_examples: int = 3,
+        channel: str | None = None,
+        profile: str | Path | None = None,
+        storage_state: str | Path | None = None,
+        save_storage_state: str | Path | None = None,
+        headers: Mapping[str, str] | None = None,
+        header_domains: Sequence[str] = (),
+        respect_robots: bool = True,
+        retries: int = 2,
+        solve_challenges: bool = False,
     ) -> None:
         if max_body_bytes < 1:
             raise ValueError("max_body_bytes must be positive")
         if not 1 <= max_examples <= 3:
             raise ValueError("max_examples must be between 1 and 3")
+        if profile is not None and storage_state is not None:
+            raise ValueError("use either profile or storage_state, not both")
+        if not 0 <= retries <= 10:
+            raise ValueError("retries must be between 0 and 10")
+        for name, value in (headers or {}).items():
+            validate_header(name, value)
         self.filters = CaptureFilter(
             domains=list(domains),
             exclude_domains=list(exclude_domains),
@@ -48,6 +125,15 @@ class Endpointer:
         self.redact = redact
         self.max_body_bytes = max_body_bytes
         self.max_examples = max_examples
+        self.channel = channel
+        self.profile = profile
+        self.storage_state = storage_state
+        self.save_storage_state = save_storage_state
+        self.headers = dict(headers or {})
+        self.header_domains = list(header_domains)
+        self.respect_robots = respect_robots
+        self.retries = retries
+        self.solve_challenges = solve_challenges
 
     def capture(
         self,
@@ -58,12 +144,18 @@ class Endpointer:
         timeout: float = 30,
         idle_timeout: float = 5,
         drain_timeout: float = 10,
+        challenge_timeout: float = 15,
+        solve_timeout: float = 120,
         stop: Callable[[], bool] | None = None,
     ) -> ScanResult:
         """Capture one page; headed mode waits for Enter (or a supplied stop callback).
 
         Timeouts and wait are seconds. drain_timeout bounds a final wait for
         selected requests still in progress; zero disables that final wait.
+        challenge_timeout bounds the wait for a bot check to clear by itself; if
+        it does not, the result's ``blocked`` names it. With solve_challenges,
+        a blocked headless scan is retried once in a visible browser, waiting up
+        to solve_timeout for a person to complete the check.
         In headed mode stop is polled on the
         calling thread while Playwright continues to process browser events.
         Use this synchronous SDK outside an already running asyncio loop.
@@ -76,61 +168,130 @@ class Endpointer:
             ("timeout", timeout),
             ("idle_timeout", idle_timeout),
             ("drain_timeout", drain_timeout),
+            ("challenge_timeout", challenge_timeout),
+            ("solve_timeout", solve_timeout),
         ):
-            positive = name in {"timeout", "idle_timeout"}
+            positive = name in {"timeout", "idle_timeout", "solve_timeout"}
             if not math.isfinite(value) or value < 0 or (positive and value == 0):
                 bound = "positive" if positive else "nonnegative"
                 raise ValueError(f"{name} must be finite and {bound}")
+        if self.storage_state is not None and not Path(self.storage_state).is_file():
+            raise ValueError("storage_state file does not exist")
         started = datetime.now(timezone.utc)
+        timing = {
+            "wait": wait,
+            "timeout": timeout,
+            "idle_timeout": idle_timeout,
+            "drain_timeout": drain_timeout,
+        }
+        attempt = self._attempt(
+            url,
+            headless=headless,
+            browse=not headless,
+            challenge_timeout=challenge_timeout,
+            stop=stop,
+            **timing,
+        )
+        if attempt.blocked and headless and self.solve_challenges:
+            first = attempt.blocked
+            logger.warning(
+                "Blocked by %s. Opening a visible browser; complete the check there "
+                "within %g seconds.",
+                first,
+                solve_timeout,
+            )
+            attempt = self._attempt(
+                url,
+                headless=False,
+                browse=False,
+                challenge_timeout=solve_timeout,
+                stop=stop,
+                **timing,
+            )
+            attempt.warnings.insert(
+                0, f"Headless capture was blocked ({first}); retried in a visible browser."
+            )
+        raw = attempt.raw
+        if self.redact:
+            raw = [self._mask_added_headers(redact_request(request)) for request in raw]
+        return ScanResult(
+            url=redact_url(url) if self.redact else url,
+            started_at=started,
+            finished_at=datetime.now(timezone.utc),
+            raw=raw,
+            endpoints=group_requests(raw, self.max_examples),
+            warnings=attempt.warnings,
+            blocked=attempt.blocked,
+            redacted=self.redact,
+        )
+
+    def _attempt(
+        self,
+        url: str,
+        *,
+        headless: bool,
+        browse: bool,
+        wait: float,
+        timeout: float,
+        idle_timeout: float,
+        drain_timeout: float,
+        challenge_timeout: float,
+        stop: Callable[[], bool] | None,
+    ) -> _Attempt:
         warnings: list[str] = []
         recorder = NetworkRecorder(self.filters, self.max_body_bytes)
         stage = "starting Playwright"
         try:
             with sync_playwright() as playwright:
                 stage = "launching Chromium"
-                browser = playwright.chromium.launch(headless=headless)
+                launch: dict[str, Any] = {"headless": headless}
+                if self.channel:
+                    launch["channel"] = self.channel
+                browser = None
+                if self.profile is not None:
+                    context = playwright.chromium.launch_persistent_context(
+                        str(self.profile), **launch
+                    )
+                else:
+                    browser = playwright.chromium.launch(**launch)
                 try:
                     stage = "capturing traffic"
-                    context = browser.new_context()
+                    if browser is not None:
+                        options: dict[str, Any] = {}
+                        if self.storage_state is not None:
+                            options["storage_state"] = str(self.storage_state)
+                        context = browser.new_context(**options)
+                    self._route_headers(context, url)
+                    if self.respect_robots:
+                        self._check_robots(context, url, timeout, warnings)
                     recorder.attach(context)
-                    page = context.new_page()
-                    try:
-                        navigation = page.goto(
-                            url,
-                            wait_until="domcontentloaded",
-                            timeout=timeout * 1000,
-                        )
-                        if navigation is not None and navigation.status >= 400:
-                            warnings.append(f"Page navigation returned HTTP {navigation.status}.")
-                    except TimeoutError:
-                        warnings.append("Navigation timed out; captured available traffic.")
-                    except Error:
-                        warnings.append("Navigation failed; captured available traffic.")
-                    if not page.is_closed():
-                        try:
-                            try:
-                                page.wait_for_load_state("networkidle", timeout=idle_timeout * 1000)
-                            except TimeoutError:
-                                warnings.append(
-                                    "Network idle timed out; continued with configured wait."
-                                )
-                            if wait:
-                                page.wait_for_timeout(wait * 1000)
-                        except Error:
-                            if not page.is_closed() and browser.is_connected():
-                                raise
-                            warnings.append("Page closed; preserved captured traffic.")
-                    if not headless:
+                    # A persistent profile opens with a blank tab; reuse it.
+                    page = context.pages[0] if context.pages else context.new_page()
+                    document = _Document(page)
+                    self._navigate(page, url, timeout, warnings)
+                    blocked = self._settle(
+                        page, document, challenge_timeout, idle_timeout, wait, warnings
+                    )
+                    if browse:
                         self._browse(context, stop)
+                        if not page.is_closed():
+                            blocked = self._recheck(document, blocked)
                     self._drain(context, recorder, drain_timeout)
                     if recorder.pending:
                         warnings.append(
                             f"{len(recorder.pending)} selected request(s) remained incomplete "
                             f"after the final {drain_timeout:g}-second wait."
                         )
+                    if self.save_storage_state is not None:
+                        self._save_state(context, warnings)
+                    if blocked:
+                        warnings.append(f"Blocked by bot protection: {blocked}.")
                     raw = recorder.finish()
                 finally:
-                    browser.close()
+                    if browser is not None:
+                        browser.close()
+                    else:
+                        context.close()
         except Error as error:
             if "inside the asyncio loop" in str(error):
                 message = (
@@ -144,17 +305,160 @@ class Endpointer:
                     f"Browser capture failed while {stage}; check for a closed or crashed browser."
                 )
             raise CaptureError(message) from None
-        if self.redact:
-            raw = [redact_request(request) for request in raw]
-        return ScanResult(
-            url=redact_url(url) if self.redact else url,
-            started_at=started,
-            finished_at=datetime.now(timezone.utc),
-            raw=raw,
-            endpoints=group_requests(raw, self.max_examples),
-            warnings=warnings,
-            redacted=self.redact,
-        )
+        return _Attempt(raw, warnings, blocked)
+
+    def _mask_added_headers(self, request: RawRequest) -> RawRequest:
+        # Allowlist tokens are credentials; never write them to results.
+        names = {name.lower() for name in self.headers}
+        if names:
+            request.request_headers = {
+                key: MASK if key.lower() in names else value
+                for key, value in request.request_headers.items()
+            }
+        return request
+
+    def _route_headers(self, context: BrowserContext, url: str) -> None:
+        # Added headers go only to the named sites, never to third parties.
+        if not self.headers:
+            return
+        domains = self.header_domains or [urlsplit(url).hostname or ""]
+        extra = {name.lower(): value for name, value in self.headers.items()}
+
+        def add(route: Route) -> None:
+            try:
+                route.continue_(headers={**route.request.headers, **extra})
+            except Error:
+                pass
+
+        context.route(lambda target: host_matches(target, domains), add)
+
+    @staticmethod
+    def _check_robots(
+        context: BrowserContext, url: str, timeout: float, warnings: list[str]
+    ) -> None:
+        try:
+            response = context.request.get(
+                robots_url(url), timeout=min(timeout, 10) * 1000, fail_on_status_code=False
+            )
+            status = response.status
+            text = response.body()[:_ROBOTS_MAX_BYTES].decode("utf-8", "replace")
+        except Error:
+            warnings.append("robots.txt could not be fetched; continued.")
+            return
+        if status >= 500:
+            warnings.append(f"robots.txt returned HTTP {status}; continued.")
+        elif 200 <= status < 300 and not robots_allows(text, url):
+            raise CaptureError(
+                "robots.txt disallows the start URL. Set respect_robots=False "
+                "(--ignore-robots) only if you are authorized to scan it."
+            )
+
+    def _navigate(self, page: Page, url: str, timeout: float, warnings: list[str]) -> None:
+        for attempt in range(self.retries + 1):
+            try:
+                response = page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
+            except TimeoutError:
+                warnings.append("Navigation timed out; captured available traffic.")
+                return
+            except Error:
+                warnings.append("Navigation failed; captured available traffic.")
+                return
+            if response is None:
+                return
+            status = response.status
+            if (
+                status in RETRY_STATUSES
+                and attempt < self.retries
+                and not self._is_challenge(page, response)
+            ):
+                delay = retry_delay(response.headers, attempt)
+                warnings.append(f"Page returned HTTP {status}; retried after {delay:g} seconds.")
+                try:
+                    page.wait_for_timeout(delay * 1000)
+                except Error:
+                    if page.is_closed():
+                        return
+                    raise
+                continue
+            if status >= 400:
+                warnings.append(f"Page navigation returned HTTP {status}.")
+            return
+
+    @staticmethod
+    def _is_challenge(page: Page, response: Response) -> bool:
+        # Retrying a challenge page cannot help; retry only plain overload responses.
+        try:
+            signals = page.evaluate(PAGE_SIGNALS)
+        except Error:
+            signals = {}
+        return vendor_challenge(response.status, response.headers, signals) is not None
+
+    def _settle(
+        self,
+        page: Page,
+        document: _Document,
+        challenge_timeout: float,
+        idle_timeout: float,
+        wait: float,
+        warnings: list[str],
+    ) -> str | None:
+        if page.is_closed():
+            return None
+        try:
+            blocked = self._await_clear(page, document, challenge_timeout)
+            if blocked:
+                return blocked
+            try:
+                page.wait_for_load_state("networkidle", timeout=idle_timeout * 1000)
+            except TimeoutError:
+                warnings.append("Network idle timed out; continued with configured wait.")
+            if wait:
+                page.wait_for_timeout(wait * 1000)
+        except Error:
+            if not page.is_closed() and _connected(page.context):
+                raise
+            warnings.append("Page closed; preserved captured traffic.")
+        return None
+
+    @staticmethod
+    def _await_clear(page: Page, document: _Document, timeout: float) -> str | None:
+        """Wait for a bot check to finish on its own; return what still blocks, if any."""
+        deadline = time.monotonic() + timeout
+        blocked: str | None = None
+        while True:
+            known = True
+            try:
+                blocked = document.blocked()
+            except Error:
+                if page.is_closed():
+                    return blocked
+                known = False  # usually a navigation away from the check
+            remaining = deadline - time.monotonic()
+            if (known and blocked is None) or remaining <= 0:
+                return blocked
+            page.wait_for_timeout(min(remaining, 0.5) * 1000)
+
+    @staticmethod
+    def _recheck(document: _Document, blocked: str | None) -> str | None:
+        try:
+            return document.blocked()
+        except Error:
+            return blocked
+
+    def _save_state(self, context: BrowserContext, warnings: list[str]) -> None:
+        assert self.save_storage_state is not None
+        try:
+            state = context.storage_state()
+        except Error:
+            warnings.append("Session state could not be saved because the browser closed.")
+            return
+        # Session state holds cookies; keep the file private to its owner.
+        path = Path(self.save_storage_state)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            json.dump(state, file, indent=2)
+        os.chmod(path, 0o600)
 
     @staticmethod
     def _drain(context: BrowserContext, recorder: NetworkRecorder, timeout: float) -> None:
@@ -166,8 +470,7 @@ class Endpointer:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return
-            browser = context.browser
-            if browser is not None and not browser.is_connected():
+            if not _connected(context):
                 return
             pages = [page for page in context.pages if not page.is_closed()]
             if not pages:
@@ -175,7 +478,7 @@ class Endpointer:
             try:
                 pages[0].wait_for_timeout(min(remaining * 1000, 50))
             except Error:
-                if pages[0].is_closed() or (browser is not None and not browser.is_connected()):
+                if pages[0].is_closed() or not _connected(context):
                     continue
                 raise
 
@@ -203,8 +506,7 @@ class Endpointer:
             try:
                 pages[0].wait_for_timeout(100)
             except Error:
-                browser = context.browser
-                if browser is not None and not browser.is_connected():
+                if not _connected(context):
                     break
                 if not any(not page.is_closed() for page in context.pages):
                     break

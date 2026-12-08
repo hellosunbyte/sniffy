@@ -34,6 +34,11 @@ Promise.allSettled(calls).then(() => document.title = 'done');
 </script></body></html>"""
 
 
+HITS: dict[str, int] = {}
+HITS_LOCK = threading.Lock()
+SEEN_HEADERS: dict[str, dict[str, str]] = {}
+
+
 class Handler(BaseHTTPRequestHandler):
     def date_time_string(self, timestamp: float | None = None) -> str:
         return "Mon, 01 Jan 2024 00:00:00 GMT"
@@ -47,8 +52,62 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self.respond()
 
+    def send(
+        self, status: int, content_type: str, body: bytes, headers: dict[str, str] | None = None
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def access_fixture(self, path: str, query: str) -> bool:
+        """Bot-protection, robots, header, and session fixtures."""
+        port = self.server.server_address[1]
+        if path == "/robots.txt":
+            self.send(200, "text/plain", b"User-agent: *\nDisallow: /private\n")
+        elif path == "/private":
+            self.send(200, "text/html", PAGE)
+        elif path == "/challenge":
+            body = b"<html><head><title>Just a moment...</title></head><body>Checking</body></html>"
+            self.send(403, "text/html", body, {"cf-mitigated": "challenge"})
+        elif path == "/challenge-clears":
+            body = (
+                b"<html><head><title>Just a moment...</title></head><body>"
+                b"<script>setTimeout(() => location.replace('/'), 300)</script></body></html>"
+            )
+            self.send(200, "text/html", body)
+        elif path == "/limited":
+            with HITS_LOCK:
+                HITS[query] = HITS.get(query, 0) + 1
+                first = HITS[query] == 1
+            if first:
+                self.send(429, "text/plain", b"slow down", {"Retry-After": "0"})
+            else:
+                self.send(200, "text/html", PAGE)
+        elif path == "/header-page":
+            body = (
+                f"<script>fetch('/api/headers');"
+                f"fetch('http://localhost:{port}/api/headers-other')</script>"
+            ).encode()
+            self.send(200, "text/html", body, {"Set-Cookie": "session=cookie-secret; Path=/"})
+        elif path in {"/api/headers", "/api/headers-other"}:
+            SEEN_HEADERS[path] = {key.lower(): value for key, value in self.headers.items()}
+            self.send(200, "application/json", b'{"ok":true}')
+        elif path == "/persist":
+            body = b"<html><body>stored</body></html>"
+            self.send(200, "text/html", body, {"Set-Cookie": "keep=1; Max-Age=3600; Path=/"})
+        else:
+            return False
+        return True
+
     def respond(self) -> None:
-        path = urlsplit(self.path).path
+        parts = urlsplit(self.path)
+        path = parts.path
+        if self.access_fixture(path, parts.query):
+            return
         status, content_type = 200, "application/json"
         if path == "/":
             content_type, body = "text/html", PAGE
@@ -141,3 +200,10 @@ def local_site() -> Iterator[str]:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.fixture
+def seen_headers() -> dict[str, dict[str, str]]:
+    """Request headers the fixture server last received, by path."""
+    SEEN_HEADERS.clear()
+    return SEEN_HEADERS

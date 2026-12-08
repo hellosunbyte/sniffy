@@ -33,6 +33,18 @@ interactive input, and result assembly. The CLI parses arguments, selects the mo
 calls the SDK, saves, and displays the result or error. No browser, filtering,
 normalization, redaction, or serialization logic lives in the CLI.
 
+`access.py` holds pure, unit-tested access rules: block detection from the main
+document's status, headers, and a small set of page markers; `Retry-After`
+handling; robots.txt evaluation; and host matching for allowlist headers. It never
+disguises automation. `monitor.py` applies them: one capture attempt fetches
+robots.txt through the context's API client (not recorded as page traffic), routes
+added headers only to named hosts, retries plain 429/503 navigation, waits a
+bounded time for a challenge to clear, and records any remaining block on the
+result. With `solve_challenges`, a blocked headless attempt is repeated once in a
+visible browser with no Enter prompt, ending when the check clears or times out.
+Persistent profiles use `launch_persistent_context`; storage-state files are
+loaded into a normal context and saved with owner-only permissions.
+
 `capture.py` listens at browser-context scope so popups are included. Request
 arrival creates a record; response arrival adds status/headers; request completion
 adds a bounded retained body and timing. Failed requests preserve their metadata.

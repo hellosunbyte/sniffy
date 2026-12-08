@@ -101,6 +101,11 @@ sniffier scan https://example.com --max-body-bytes 262144 --max-examples 2
 sniffier scan https://example.com --timeout 20 --idle-timeout 3 --wait 2
 sniffier scan https://example.com --drain-timeout 15
 sniffier scan https://example.com --no-redact
+sniffier scan https://example.com --channel chrome --profile ~/.sniffier/profile
+sniffier scan https://example.com --save-storage-state session.json
+sniffier scan https://example.com --storage-state session.json
+sniffier scan https://example.com --header 'X-Scan-Token: ...' --header-domain api.example.com
+sniffier scan https://example.com --solve-challenges --challenge-timeout 20
 sniffier scan --help
 ```
 
@@ -128,8 +133,52 @@ These options filter recorded traffic; they do not prevent requests from being s
 
 The same options are available as SDK constructor arguments: `domains`,
 `exclude_domains`, `include`, `exclude`, `resource_types`, `redact`, `max_body_bytes`,
-and `max_examples`. `capture` accepts `wait`, `timeout`, `idle_timeout`, and
-`drain_timeout`.
+`max_examples`, `channel`, `profile`, `storage_state`, `save_storage_state`, `headers`,
+`header_domains`, `respect_robots`, `retries`, and `solve_challenges`. `capture`
+accepts `wait`, `timeout`, `idle_timeout`, `drain_timeout`, `challenge_timeout`, and
+`solve_timeout`.
+
+## Bot protection and polite access
+
+Sniffier does not disguise automation or defeat bot checks. It recognizes when a
+site refuses the scan, says so, and offers legitimate ways through.
+
+**Detection.** After navigation, Sniffier looks for Cloudflare, DataDome, PerimeterX
+(HUMAN), Imperva, and Akamai interstitials, CAPTCHA widgets on 403/429/503 pages,
+and HTTP 429. Many checks clear by themselves; Sniffier waits up to
+`--challenge-timeout` (default 15 seconds) for that. If the check remains,
+`result.blocked` names it, `summary.md` says the list is likely incomplete, a
+warning is added, and the CLI saves its output and exits with code **3**. A blocked
+scan is therefore never mistaken for a site without APIs.
+
+**Sessions.** `--profile DIR` keeps a browser profile between scans, so cookies a
+site issues after a sign-in or a passed check are reused. Session cookies (without
+an expiry) are not kept by Chromium profiles. `--save-storage-state FILE` writes
+cookies and local storage after a scan (file mode `0600`; it holds credentials, so
+keep it out of version control); `--storage-state FILE` loads it, which suits CI.
+A profile and a storage-state file cannot be loaded together.
+`--channel chrome` (or `msedge`) uses an installed browser instead of Playwright's.
+
+**One-time human step.** With `--solve-challenges`, a blocked headless scan is
+retried once in a visible browser. Complete the check there; the scan continues
+automatically as soon as it clears, or reports the block after `--solve-timeout`
+(default 120 seconds). Combine it with `--profile` or `--save-storage-state` so
+later scans reuse the result without a person.
+
+**Allowlisting.** Site owners and authorized testers can let Sniffier through
+their firewall with a token header, for example a Cloudflare WAF skip rule matching
+`X-Scan-Token`. `--header 'Name: value'` (repeatable) adds it only to requests for
+`--header-domain` hosts and their subdomains (default: the scanned URL's host), never
+to third parties. Added header values are masked in results when redaction is on.
+Request interception for these headers disables the browser HTTP cache.
+
+**Politeness.** `robots.txt` for the start URL's origin is honored by default for
+the `sniffier` user agent token; a disallowed URL raises `CaptureError` (exit 1).
+Use `respect_robots=False` / `--ignore-robots` only for sites you are authorized
+to scan. An unreachable or 5xx `robots.txt` produces a warning and the scan
+continues. Navigation answered with HTTP 429 or 503 (and no challenge) is retried
+up to `--retries` times (default 2), honoring `Retry-After` up to 30 seconds and
+otherwise backing off 2, 4, 8… seconds.
 
 ## Output and behavior
 
@@ -139,7 +188,7 @@ and `max_examples`. `capture` accepts `wait`, `timeout`, `idle_timeout`, and
 | --- | --- |
 | `endpoints.json` | Array of grouped endpoints with origins, query examples, statuses, counts, and 1–3 request examples |
 | `raw.json` | Array of every selected request, including failed and unfinished requests |
-| `summary.md` | Method, origins, path template, query names, status codes, counts, capture issues, and scan warnings |
+| `summary.md` | Block notice (if any), method, origins, path template, query names, status codes, counts, capture issues, and scan warnings |
 | `urls.txt` | Sorted unique full endpoint URLs with path templates; no query strings or metadata |
 
 Each raw record includes method, URL, resource type, repeated/blank query values,

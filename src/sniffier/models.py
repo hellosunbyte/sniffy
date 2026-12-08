@@ -48,6 +48,8 @@ class ScanResult(Model):
     endpoints: list[Endpoint] = Field(default_factory=list)
     raw: list[RawRequest] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    blocked: str | None = None
+    """Why the site refused the scan (for example a bot-protection challenge), if it did."""
     redacted: bool = True
 
     def save(self, directory: str | Path) -> None:
