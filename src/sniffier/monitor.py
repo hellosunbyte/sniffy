@@ -7,7 +7,8 @@ import logging
 import math
 import os
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -173,42 +174,61 @@ class Endpointer:
         calling thread while Playwright continues to process browser events.
         Use this synchronous SDK outside an already running asyncio loop.
         """
-        parts = urlsplit(url)
-        if parts.scheme not in {"http", "https"} or not parts.hostname:
-            raise ValueError("url must be an absolute HTTP or HTTPS URL")
+        _check_url(url)
         if interactive is None:
             interactive = not headless
+        timing = self._validate(
+            headless=headless,
+            interactive=interactive,
+            wait=wait,
+            timeout=timeout,
+            idle_timeout=idle_timeout,
+            drain_timeout=drain_timeout,
+            challenge_timeout=challenge_timeout,
+            solve_timeout=solve_timeout,
+        )
+        started = datetime.now(timezone.utc)
+        attempt = self._solving(
+            lambda visible, first, challenge: self._attempt(
+                url,
+                headless=not visible,
+                browse=interactive and first,
+                challenge_timeout=challenge,
+                stop=stop,
+                **timing,
+            ),
+            headless=headless,
+            challenge_timeout=challenge_timeout,
+            solve_timeout=solve_timeout,
+        )
+        return self._result(url, started, attempt)
+
+    def _validate(
+        self, *, headless: bool, interactive: bool, solve_timeout: float, **timing: float
+    ) -> dict[str, float]:
+        """Check shared capture/crawl options; return the per-attempt timing options."""
         if interactive and headless:
-            raise ValueError("interactive capture requires headless=False")
-        for name, value in (
-            ("wait", wait),
-            ("timeout", timeout),
-            ("idle_timeout", idle_timeout),
-            ("drain_timeout", drain_timeout),
-            ("challenge_timeout", challenge_timeout),
-            ("solve_timeout", solve_timeout),
-        ):
+            raise ValueError("interactive mode requires headless=False")
+        for name, value in (*timing.items(), ("solve_timeout", solve_timeout)):
             positive = name in {"timeout", "idle_timeout", "solve_timeout"}
             if not math.isfinite(value) or value < 0 or (positive and value == 0):
                 bound = "positive" if positive else "nonnegative"
                 raise ValueError(f"{name} must be finite and {bound}")
         if self.storage_state is not None and not Path(self.storage_state).is_file():
             raise ValueError("storage_state file does not exist")
-        started = datetime.now(timezone.utc)
-        timing = {
-            "wait": wait,
-            "timeout": timeout,
-            "idle_timeout": idle_timeout,
-            "drain_timeout": drain_timeout,
-        }
-        attempt = self._attempt(
-            url,
-            headless=headless,
-            browse=interactive,
-            challenge_timeout=challenge_timeout,
-            stop=stop,
-            **timing,
-        )
+        timing.pop("challenge_timeout")
+        return timing
+
+    def _solving(
+        self,
+        run: Callable[[bool, bool, float], _Attempt],
+        *,
+        headless: bool,
+        challenge_timeout: float,
+        solve_timeout: float,
+    ) -> _Attempt:
+        """Run an attempt; with solve_challenges, repeat a blocked headless one visibly."""
+        attempt = run(not headless, True, challenge_timeout)
         if attempt.blocked and headless and self.solve_challenges:
             first = attempt.blocked
             logger.warning(
@@ -217,22 +237,20 @@ class Endpointer:
                 first,
                 solve_timeout,
             )
-            attempt = self._attempt(
-                url,
-                headless=False,
-                browse=False,
-                challenge_timeout=solve_timeout,
-                stop=stop,
-                **timing,
-            )
+            attempt = run(True, False, solve_timeout)
             attempt.warnings.insert(
                 0, f"Headless capture was blocked ({first}); retried in a visible browser."
             )
+        return attempt
+
+    def _result(self, url: str, started: datetime, attempt: _Attempt) -> ScanResult:
+        # Labelling and exclusion use original URLs, before redaction can mask them.
         raw = self._label_trackers(attempt.raw, attempt.warnings)
         if self.redact:
             raw = [self._mask_added_headers(redact_request(request)) for request in raw]
+            url = redact_url(url)
         return ScanResult(
-            url=redact_url(url) if self.redact else url,
+            url=url,
             started_at=started,
             finished_at=datetime.now(timezone.utc),
             raw=raw,
@@ -242,20 +260,14 @@ class Endpointer:
             redacted=self.redact,
         )
 
-    def _attempt(
-        self,
-        url: str,
-        *,
-        headless: bool,
-        browse: bool,
-        wait: float,
-        timeout: float,
-        idle_timeout: float,
-        drain_timeout: float,
-        challenge_timeout: float,
-        stop: Callable[[], bool] | None,
-    ) -> _Attempt:
-        warnings: list[str] = []
+    @contextmanager
+    def _session(
+        self, *, headless: bool, hosts: Sequence[str]
+    ) -> Iterator[tuple[BrowserContext, NetworkRecorder]]:
+        """One browser context for one attempt; Playwright errors become CaptureError.
+
+        The recorder is not attached yet, so robots.txt can be checked first.
+        """
         recorder = NetworkRecorder(self.filters, self.max_body_bytes)
         stage = "starting Playwright"
         try:
@@ -278,32 +290,8 @@ class Endpointer:
                         if self.storage_state is not None:
                             options["storage_state"] = str(self.storage_state)
                         context = browser.new_context(**options)
-                    self._route_headers(context, url)
-                    if self.respect_robots:
-                        self._check_robots(context, url, timeout, warnings)
-                    recorder.attach(context)
-                    # A persistent profile opens with a blank tab; reuse it.
-                    page = context.pages[0] if context.pages else context.new_page()
-                    document = _Document(page)
-                    self._navigate(page, url, timeout, warnings)
-                    blocked = self._settle(
-                        page, document, challenge_timeout, idle_timeout, wait, warnings
-                    )
-                    if browse:
-                        self._browse(context, stop)
-                        if not page.is_closed():
-                            blocked = self._recheck(document, blocked)
-                    self._drain(context, recorder, drain_timeout)
-                    if recorder.pending:
-                        warnings.append(
-                            f"{len(recorder.pending)} selected request(s) remained incomplete "
-                            f"after the final {drain_timeout:g}-second wait."
-                        )
-                    if self.save_storage_state is not None:
-                        self._save_state(context, warnings)
-                    if blocked:
-                        warnings.append(f"Blocked by bot protection: {blocked}.")
-                    raw = recorder.finish()
+                    self._route_headers(context, hosts)
+                    yield context, recorder
                 finally:
                     if browser is not None:
                         browser.close()
@@ -322,6 +310,65 @@ class Endpointer:
                     f"Browser capture failed while {stage}; check for a closed or crashed browser."
                 )
             raise CaptureError(message) from None
+
+    def _finish(
+        self,
+        context: BrowserContext,
+        recorder: NetworkRecorder,
+        drain_timeout: float,
+        warnings: list[str],
+    ) -> list[RawRequest]:
+        """Drain, save the session, and freeze the records before the browser closes."""
+        self._drain(context, recorder, drain_timeout)
+        if recorder.pending:
+            warnings.append(
+                f"{len(recorder.pending)} selected request(s) remained incomplete "
+                f"after the final {drain_timeout:g}-second wait."
+            )
+        if self.save_storage_state is not None:
+            self._save_state(context, warnings)
+        return recorder.finish()
+
+    @staticmethod
+    def _first_page(context: BrowserContext) -> Page:
+        # A persistent profile opens with a blank tab; reuse it.
+        pages = [page for page in context.pages if not page.is_closed()]
+        return pages[0] if pages else context.new_page()
+
+    def _attempt(
+        self,
+        url: str,
+        *,
+        headless: bool,
+        browse: bool,
+        wait: float,
+        timeout: float,
+        idle_timeout: float,
+        drain_timeout: float,
+        challenge_timeout: float,
+        stop: Callable[[], bool] | None,
+    ) -> _Attempt:
+        warnings: list[str] = []
+        with self._session(headless=headless, hosts=[_host(url)]) as (context, recorder):
+            if self.respect_robots:
+                rules = self._robots_rules(context, url, timeout, warnings)
+                if rules is not None and not robots_allows(rules, url):
+                    raise CaptureError(
+                        "robots.txt disallows the start URL. Set respect_robots=False "
+                        "(--ignore-robots) only if you are authorized to scan it."
+                    )
+            recorder.attach(context)
+            page = self._first_page(context)
+            document = _Document(page)
+            self._navigate(page, url, timeout, warnings)
+            blocked = self._settle(page, document, challenge_timeout, idle_timeout, wait, warnings)
+            if browse:
+                self._browse(context, stop)
+                if not page.is_closed():
+                    blocked = self._recheck(document, blocked)
+            raw = self._finish(context, recorder, drain_timeout, warnings)
+            if blocked:
+                warnings.append(f"Blocked by bot protection: {blocked}.")
         return _Attempt(raw, warnings, blocked)
 
     def _label_trackers(self, raw: list[RawRequest], warnings: list[str]) -> list[RawRequest]:
@@ -345,11 +392,11 @@ class Endpointer:
             }
         return request
 
-    def _route_headers(self, context: BrowserContext, url: str) -> None:
+    def _route_headers(self, context: BrowserContext, hosts: Sequence[str]) -> None:
         # Added headers go only to the named sites, never to third parties.
         if not self.headers:
             return
-        domains = self.header_domains or [urlsplit(url).hostname or ""]
+        domains = self.header_domains or list(hosts)
         extra = {name.lower(): value for name, value in self.headers.items()}
 
         def add(route: Route) -> None:
@@ -361,9 +408,10 @@ class Endpointer:
         context.route(lambda target: host_matches(target, domains), add)
 
     @staticmethod
-    def _check_robots(
+    def _robots_rules(
         context: BrowserContext, url: str, timeout: float, warnings: list[str]
-    ) -> None:
+    ) -> str | None:
+        """robots.txt text for the URL's origin, or None if it imposes no rules."""
         try:
             response = context.request.get(
                 robots_url(url), timeout=min(timeout, 10) * 1000, fail_on_status_code=False
@@ -372,27 +420,24 @@ class Endpointer:
             text = response.body()[:_ROBOTS_MAX_BYTES].decode("utf-8", "replace")
         except Error:
             warnings.append("robots.txt could not be fetched; continued.")
-            return
+            return None
         if status >= 500:
             warnings.append(f"robots.txt returned HTTP {status}; continued.")
-        elif 200 <= status < 300 and not robots_allows(text, url):
-            raise CaptureError(
-                "robots.txt disallows the start URL. Set respect_robots=False "
-                "(--ignore-robots) only if you are authorized to scan it."
-            )
+        return text if 200 <= status < 300 else None
 
-    def _navigate(self, page: Page, url: str, timeout: float, warnings: list[str]) -> None:
+    def _navigate(self, page: Page, url: str, timeout: float, warnings: list[str]) -> bool:
+        """Open the URL, retrying plain 429/503; False if navigation failed or timed out."""
         for attempt in range(self.retries + 1):
             try:
                 response = page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
             except TimeoutError:
                 warnings.append("Navigation timed out; captured available traffic.")
-                return
+                return False
             except Error:
                 warnings.append("Navigation failed; captured available traffic.")
-                return
+                return False
             if response is None:
-                return
+                return True
             status = response.status
             if (
                 status in RETRY_STATUSES
@@ -405,12 +450,13 @@ class Endpointer:
                     page.wait_for_timeout(delay * 1000)
                 except Error:
                     if page.is_closed():
-                        return
+                        return False
                     raise
                 continue
             if status >= 400:
                 warnings.append(f"Page navigation returned HTTP {status}.")
-            return
+            return True
+        return True
 
     @staticmethod
     def _is_challenge(page: Page, response: Response) -> bool:
@@ -540,6 +586,16 @@ class Endpointer:
                     break
                 if not pages[0].is_closed():
                     raise
+
+
+def _check_url(url: str) -> None:
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise ValueError("url must be an absolute HTTP or HTTPS URL")
+
+
+def _host(url: str) -> str:
+    return urlsplit(url).hostname or ""
 
 
 Monitor = Endpointer
