@@ -120,9 +120,61 @@ methods, or bodies. Multiple methods on the same URL share one plain-list entry.
 Full result model serialization
 also preserves scan metadata for applications needing to restore a result.
 
+## Crawling: implemented
+
+`Endpointer.crawl(urls, ...)` and `sniffier crawl URL [URL...]` visit several pages
+in one capture and return one `ScanResult`. The flow is:
+
+```text
+Endpointer.crawl -> one _session (browser context, header routing)
+                    NetworkRecorder attached once to the context
+                    crawl_pages(Frontier, _CrawlDriver) -> pages, warnings, blocked
+                    shared _finish (drain, storage state, frozen copies)
+```
+
+`crawl.py` holds the crawl policy and no CLI or capture concerns:
+`canonical_url` (HTTP(S) only, lowercase scheme/host, default ports and fragments
+removed), `followable` (no downloads, media, or sign-out links), `Frontier` (a
+breadth-first queue in which every canonical URL is queued at most once, with an
+explicit depth limit and an optional host scope), and `crawl_pages`, the loop. The
+loop talks to a small `PageDriver` protocol (`allowed`, `open`, `scroll`, `links`,
+`pause`), so ordering, limits, delays, robots skips and blocked-host handling are
+unit-tested with a fake driver. `scroll_page` scrolls one viewport at a time and
+stops when the page no longer grows or after `max_scrolls`; `page_links` reads
+resolved `a[href]`/`area[href]` targets in document order.
+
+`monitor.py` implements the driver (`_CrawlDriver`) with the same rules as
+`capture`: robots.txt is fetched once per origin through the context's API client
+(not recorded) and disallowed pages are skipped with a warning; navigation uses the
+429/503 retry logic; each page then goes through the bounded challenge wait,
+network-idle wait and `wait`. Per-page navigation failures become warnings prefixed
+with the (redacted) page URL. `max_pages` counts navigations, so skipped pages do
+not use it; there is a `delay` (default 2 seconds) before every navigation after the
+first. A page that shows bot protection marks its host as blocked: no further pages
+on that host are opened, `blocked` names the first block, and the CLI exits 3. If
+every start URL is disallowed by robots.txt the crawl raises `CaptureError`, as
+`capture` does. With `interactive=True` the first start URL opens for manual
+browsing (for example, signing in) before the crawl, which reuses that session.
+`solve_challenges` repeats a blocked headless crawl once in a visible browser.
+
+Crawl scope (`follow`, `max_depth`, `same_domain`) decides which pages are visited;
+`CaptureFilter` still decides which requests are recorded. `same_domain` allows the
+start URLs' hosts and their subdomains. `ScanResult.pages` (default empty, so older
+snapshots validate) lists loaded pages in order, `url` is the first start URL, and
+`save()` writes `pages.txt` and a page count in `summary.md` for crawls.
+
+`capture` and `crawl` share `_validate`, `_solving` (the visible-browser retry),
+`_session` (launch, profile/storage state, header routing, Playwright error
+translation), `_finish`, and `_result` (redaction and grouping).
+
 ## Tradeoffs and limits
 
-- Each capture owns a new browser/context; no browser session is shared across calls.
+- Each capture or crawl owns a new browser/context; no browser session is shared
+  across calls. A crawl reuses one tab for all of its pages.
+- Crawling follows plain links only. Pages reached through forms, buttons, or
+  client-side routes without `href` are not discovered automatically; requests still
+  in flight when the crawl moves to the next page may be recorded as failed.
+- Crawled pages are visited sequentially; the delay applies globally, not per host.
 - The synchronous SDK must run in a worker thread within asyncio applications.
 - One captured request is retained once; endpoints hold deep copies of at most three
   examples. Total capture memory grows with the number of requests.
@@ -139,19 +191,9 @@ also preserves scan metadata for applications needing to restore a result.
 
 ## Phase 2: future work, not shipped
 
-No `crawl`, `watch`, `export`, `compare`, or `Diff` API is exposed in Phase 1.
-They should extend the library first and receive thin CLI wrappers afterward.
-
-### Auto-browse (`crawl.py`)
-
-Accept one start URL or a list, visit each page, scroll incrementally to the bottom,
-wait, and optionally follow same-domain links. Use a breadth-first queue, canonical
-visited URLs, an explicit depth, and a strict maximum page count. Apply a polite
-2-second inter-page delay by default, configurable by the user. Restrict traversal
-to HTTP(S), deduplicate fragments, handle navigation failures per page, and bound
-infinite-scroll work. Reuse one owned capture context per crawl so authenticated
-interactive state can survive between pages, and distinguish crawl scope from
-recording filters. Attach network listeners only once per context.
+Auto-browse shipped as `crawl` (see above). No `watch`, `export`, `compare`, or
+`Diff` API is exposed yet. They should extend the library first and receive thin
+CLI wrappers afterward.
 
 ### Comparison and watch (`diff.py`)
 

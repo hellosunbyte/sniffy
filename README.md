@@ -7,8 +7,9 @@ writes redacted JSON plus a readable Markdown summary.
 Requires **Python 3.10+**. The distribution and Python import are **`sniffier`**;
 run `sniffier` for the CLI. `endpointer` and `sniffy` remain command aliases.
 PyPI's project API and Simple Index both returned HTTP 404 for `sniffier` on
-December 2, 2026; the name has not been reserved or published. Phase 1 is
-implemented; [architecture.md](architecture.md) describes the Phase 2 roadmap.
+December 2, 2026; the name has not been reserved or published. Phase 1 and
+multi-page crawling are implemented; [architecture.md](architecture.md) describes
+the remaining Phase 2 roadmap.
 
 ## Install
 
@@ -238,6 +239,70 @@ The same options are available as SDK constructor arguments: `domains`,
 accepts `headless`, `interactive`, `stop`, `wait`, `timeout`, `idle_timeout`,
 `drain_timeout`, `challenge_timeout`, and `solve_timeout`.
 
+## Crawl
+
+One page load shows only the endpoints that page calls. `crawl` visits several
+pages in **one** browser context and merges everything they call into a single
+result, so cookies from a sign-in, `--profile`, or `--storage-state` apply to
+every page.
+
+```python
+from sniffier import Endpointer
+
+end = Endpointer(domains=["example.com"])
+result = end.crawl(
+    "https://example.com",  # or a list of start URLs
+    max_pages=20,           # strict cap on page navigations, start pages included
+    max_depth=2,            # link hops from a start page; 0 visits only the start pages
+    delay=2.0,              # seconds between pages
+    same_domain=True,       # follow links only to the start hosts and their subdomains
+)
+print(result.pages)          # pages that loaded, in visiting order
+result.save("output")        # also writes pages.txt
+```
+
+```bash
+sniffier crawl https://example.com -o output/
+sniffier crawl https://example.com https://example.com/pricing --max-pages 50 --max-depth 3
+sniffier crawl https://example.com --no-follow          # only the given pages
+sniffier crawl https://example.com --all-domains        # also follow links to other hosts
+sniffier crawl https://example.com --no-scroll --delay 5
+sniffier crawl https://app.example.com --interactive    # sign in, press Enter, then crawl
+```
+
+Pages are visited breadth first. Links (`<a href>`/`<area href>`) are resolved,
+fragments are removed, and each URL is opened at most once. Only HTTP(S) links
+are followed; links to downloads and media (`.pdf`, `.zip`, images, …) and
+sign-out links (`/logout`, `/sign-out`, …) are skipped so the session survives.
+After each page settles (same `--timeout`, `--idle-timeout`, and `--wait` as
+`scan`; crawl's `--wait` defaults to 2 seconds), it is scrolled one viewport at a
+time until it stops growing, at most `--max-scrolls` (default 10) times, so
+infinite-scroll and lazy-loaded API calls are captured. Links are collected after
+scrolling.
+
+Crawl scope and recording filters are separate: `--domain`, `--include`, and the
+other filters choose which requests are **recorded**; `--max-depth`, `--no-follow`,
+and `--all-domains` choose which pages are **visited**.
+
+Crawling is polite by default. There is a 2-second `--delay` between pages,
+`robots.txt` is checked for every page (once per origin) and disallowed pages are
+skipped with a warning (`--ignore-robots` turns this off; if every start URL is
+disallowed, the crawl fails like `scan`). HTTP 429/503 responses are retried as in
+`scan`. If a page shows bot protection, it is recorded in `blocked` and the
+warnings, and no further pages on that host are opened; the CLI exits with code 3.
+A navigation failure on one page is a warning and the crawl continues.
+`--headed` and `--interactive` work as in `scan`; with `--interactive` you browse
+(for example, sign in) first and the crawl starts when you press Enter. With
+`--solve-challenges`, a blocked headless crawl is repeated once in a visible
+browser. `--header` values go to the start hosts unless `--header-domain` is given.
+
+SDK arguments: `crawl(urls, *, max_pages=20, max_depth=2, delay=2.0, follow=True,
+same_domain=True, scroll=True, max_scrolls=10, headless=True, interactive=False,
+wait=2, timeout=30, idle_timeout=5, drain_timeout=10, challenge_timeout=15,
+solve_timeout=120, stop=None)`. It returns the same `ScanResult` as `capture`;
+`result.url` is the first start URL and `result.pages` lists the loaded pages
+(empty for `capture`; older snapshots without it still load).
+
 ## Bot protection and polite access
 
 Sniffier does not disguise automation or defeat bot checks. It recognizes when a
@@ -282,7 +347,7 @@ otherwise backing off 2, 4, 8… seconds.
 
 ## Output and behavior
 
-`result.save(directory)` creates or overwrites five UTF-8 files:
+`result.save(directory)` creates or overwrites five UTF-8 files (six for a crawl):
 
 | File | Contents |
 | --- | --- |
@@ -291,6 +356,7 @@ otherwise backing off 2, 4, 8… seconds.
 | `raw.json` | Array of every selected request, including failed and unfinished requests |
 | `summary.md` | Block notice (if any), labelled tracker count, method, origins, path template, query names, status codes, counts, tracker label, an `## APIs` section with one endpoint table per origin, a `## Trackers and analytics` section for tracker hosts, capture issues, and scan warnings |
 | `urls.txt` | Sorted unique full endpoint URLs with path templates; no query strings or metadata |
+| `pages.txt` | Crawls only: the pages that loaded, in visiting order (removed when saving a single-page scan) |
 
 Each raw record includes method, URL, resource type, repeated/blank query values,
 request headers/body, status, response headers/body, UTC start time, Playwright
@@ -354,7 +420,8 @@ Tests use an ephemeral Python HTTP server on `127.0.0.1`; they never scan extern
 sites. Browser integration tests cover fetch/XHR, path templates, filters, JSON and
 form bodies, failed requests, redirects, truncation, timeouts, delayed response
 headers/bodies, bounded final waits, shutdown races, interactive event processing,
-plain URL output, output redaction, and SDK/CLI parity (excluding capture timestamps and
+plain URL output, output redaction, multi-page crawling (queue order, limits,
+scope, scrolling, delays, robots.txt, blocked hosts), and SDK/CLI parity (excluding capture timestamps and
 timings that naturally vary). Chromium must be installed for these tests; missing
 browser binaries fail visibly instead of silently skipping acceptance checks.
 
@@ -364,5 +431,6 @@ Captures describe traffic observed in the browser during the scan. Framework pag
 prefetches and analytics can use fetch/XHR too; use domain/path filters to focus on
 your API. Calls made by a website's server to another server are outside this
 browser capture, and endpoints that were never requested cannot be inferred from
-a single page load. Phase 2 auto-browsing will expand browser coverage, not expose
-unobserved server-side traffic.
+a single page load. `crawl` expands browser coverage to more pages; it still only
+sees requests the browser makes, and pages behind forms, buttons, or other actions
+that are not plain links are not visited automatically.
