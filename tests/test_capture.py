@@ -50,8 +50,13 @@ def test_capture_known_endpoints_and_safe_output(local_site: str, tmp_path: Path
     large = next(r for r in result.raw if r.url.endswith("/api/large"))
     assert large.response_body_truncated and large.response_body == "[REDACTED]"
     assert ScanResult.model_validate_json(result.model_dump_json()) == result
+    (api,) = result.apis
+    assert api.origin == local_site.rstrip("/")
+    assert {(e.method, e.path_template) for e in api.endpoints} == EXPECTED
+    assert api.request_count == len(result.raw)
     result.save(tmp_path)
     assert {p.name for p in tmp_path.iterdir()} == {
+        "apis.json",
         "endpoints.json",
         "raw.json",
         "summary.md",
@@ -131,6 +136,8 @@ def test_cli_and_library_match(
     library_output = tmp_path / "library"
     result.save(library_output)
     assert (tmp_path / "urls.txt").read_text() == (library_output / "urls.txt").read_text()
+    assert (tmp_path / "apis.json").read_text() == (library_output / "apis.json").read_text()
+    assert f"1 API: {local_site} (" in process.stdout
 
 
 def test_never_idle_is_bounded(local_site: str) -> None:

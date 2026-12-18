@@ -41,6 +41,24 @@ class Endpoint(Model):
     examples: list[RawRequest] = Field(default_factory=list)
 
 
+class ApiEndpoint(Model):
+    """One endpoint of a single API origin, with counts and statuses for that origin only."""
+
+    method: str
+    path_template: str
+    query_params: list[str] = Field(default_factory=list)
+    status_codes: list[int] = Field(default_factory=list)
+    count: int = 0
+
+
+class Api(Model):
+    """An API is one origin (scheme://host[:port]) and the endpoints called on it."""
+
+    origin: str
+    request_count: int = 0
+    endpoints: list[ApiEndpoint] = Field(default_factory=list)
+
+
 class ScanResult(Model):
     url: str
     started_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -52,8 +70,15 @@ class ScanResult(Model):
     """Why the site refused the scan (for example a bot-protection challenge), if it did."""
     redacted: bool = True
 
+    @property
+    def apis(self) -> list[Api]:
+        """Endpoints grouped per API origin, computed from the (already redacted) raw records."""
+        from .normalize import group_by_api
+
+        return group_by_api(self.raw)
+
     def save(self, directory: str | Path) -> None:
-        """Write endpoints.json, raw.json, summary.md and urls.txt into a directory."""
+        """Write endpoints.json, apis.json, raw.json, summary.md and urls.txt into a directory."""
         from .output import save_result
 
         save_result(self, directory)

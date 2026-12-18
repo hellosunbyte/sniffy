@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
-from .models import Endpoint, ScanResult
+from pydantic import BaseModel
+
+from .models import Api, Endpoint, ScanResult
 
 
 def _cell(value: str) -> str:
@@ -17,6 +20,32 @@ def _cell(value: str) -> str:
         .replace("\n", " ")
         .replace("\r", " ")
     )
+
+
+def _apis_markdown(apis: list[Api]) -> list[str]:
+    lines = ["", "## APIs", "", f"APIs (origins): {len(apis)}."]
+    for api in apis:
+        lines.extend(
+            [
+                "",
+                f"### {_cell(api.origin)}",
+                "",
+                f"Requests: {api.request_count}; endpoints: {len(api.endpoints)}.",
+                "",
+                "| Method | Path template | Params | Status codes | Count |",
+                "| --- | --- | --- | --- | --- |",
+            ]
+        )
+        for endpoint in api.endpoints:
+            values = [
+                endpoint.method,
+                endpoint.path_template,
+                ", ".join(endpoint.query_params),
+                ", ".join(map(str, endpoint.status_codes)) or "Not captured",
+                str(endpoint.count),
+            ]
+            lines.append("| " + " | ".join(map(_cell, values)) + " |")
+    return lines
 
 
 def summary_markdown(result: ScanResult) -> str:
@@ -53,6 +82,7 @@ def summary_markdown(result: ScanResult) -> str:
             str(endpoint.count),
         ]
         lines.append("| " + " | ".join(map(_cell, values)) + " |")
+    lines.extend(_apis_markdown(result.apis))
     issues = [request for request in result.raw if request.error]
     if issues:
         lines.extend(["", "## Capture issues", ""])
@@ -87,7 +117,12 @@ def endpoint_urls(endpoints: list[Endpoint]) -> list[str]:
 def save_result(result: ScanResult, directory: str | Path) -> None:
     destination = Path(directory)
     destination.mkdir(parents=True, exist_ok=True)
-    for name, records in (("endpoints", result.endpoints), ("raw", result.raw)):
+    outputs: tuple[tuple[str, Sequence[BaseModel]], ...] = (
+        ("endpoints", result.endpoints),
+        ("apis", result.apis),
+        ("raw", result.raw),
+    )
+    for name, records in outputs:
         data = [record.model_dump(mode="json") for record in records]
         (destination / f"{name}.json").write_text(
             json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"

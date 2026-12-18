@@ -64,8 +64,39 @@ The file uses the same filters as the capture. To focus on a known API host and
 omit frontend prefetches and third-party traffic, set `domains=["api.example.com"]`
 while still passing the website's page URL to `capture`.
 
-`Monitor` is an alias of `Endpointer`. `RawRequest`, `Endpoint`, `ScanResult`, and
-`CaptureError` are also exported. Models are Pydantic v2 models; use
+To list every API and the endpoints under it, use `result.apis`. An API is one
+origin (scheme, host, and port). An endpoint called on two hosts appears under both,
+with each host's own counts and status codes. `save` writes the same data to
+`output/apis.json`:
+
+```python
+for api in result.apis:
+    print(api.origin, api.request_count)
+    for endpoint in api.endpoints:
+        print("  ", endpoint.method, endpoint.path_template, endpoint.query_params)
+```
+
+```json
+[
+  {
+    "origin": "https://api.example.com",
+    "request_count": 3,
+    "endpoints": [
+      {"method": "GET", "path_template": "/users/{id}", "query_params": ["page"],
+       "status_codes": [200], "count": 2},
+      {"method": "POST", "path_template": "/users/{id}", "query_params": [],
+       "status_codes": [201], "count": 1}
+    ]
+  }
+]
+```
+
+APIs are sorted by origin and endpoints by path template, then method. `apis` is
+computed from `result.raw` (already redacted), so it is not stored in snapshots and
+older snapshots keep loading unchanged.
+
+`Monitor` is an alias of `Endpointer`. `RawRequest`, `Endpoint`, `Api`, `ApiEndpoint`,
+`ScanResult`, and `CaptureError` are also exported. Models are Pydantic v2 models; use
 `model_dump(mode="json")` or `model_dump_json()` for serialization. To retain a full
 snapshot including scan metadata, serialize the result itself:
 
@@ -209,13 +240,14 @@ otherwise backing off 2, 4, 8… seconds.
 
 ## Output and behavior
 
-`result.save(directory)` creates or overwrites four UTF-8 files:
+`result.save(directory)` creates or overwrites five UTF-8 files:
 
 | File | Contents |
 | --- | --- |
 | `endpoints.json` | Array of grouped endpoints with origins, query examples, statuses, counts, and 1–3 request examples |
+| `apis.json` | Array of APIs (one per origin), each with its request count and endpoints (method, path template, query names, statuses, count for that origin) |
 | `raw.json` | Array of every selected request, including failed and unfinished requests |
-| `summary.md` | Block notice (if any), method, origins, path template, query names, status codes, counts, capture issues, and scan warnings |
+| `summary.md` | Block notice (if any), method, origins, path template, query names, status codes, counts, an `## APIs` section with one endpoint table per origin, capture issues, and scan warnings |
 | `urls.txt` | Sorted unique full endpoint URLs with path templates; no query strings or metadata |
 
 Each raw record includes method, URL, resource type, repeated/blank query values,
