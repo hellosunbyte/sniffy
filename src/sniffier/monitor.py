@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from playwright.sync_api import (
@@ -40,6 +40,7 @@ from .filters import CaptureFilter
 from .models import RawRequest, ScanResult
 from .normalize import group_requests
 from .redact import MASK, redact_request, redact_url
+from .trackers import TrackerClassifier
 
 logger = logging.getLogger("sniffier")
 
@@ -104,6 +105,9 @@ class Endpointer:
         respect_robots: bool = True,
         retries: int = 2,
         solve_challenges: bool = False,
+        trackers: Literal["label", "exclude"] = "label",
+        tracker_domains: Sequence[str] = (),
+        not_tracker_domains: Sequence[str] = (),
     ) -> None:
         if max_body_bytes < 1:
             raise ValueError("max_body_bytes must be positive")
@@ -113,6 +117,8 @@ class Endpointer:
             raise ValueError("use either profile or storage_state, not both")
         if not 0 <= retries <= 10:
             raise ValueError("retries must be between 0 and 10")
+        if trackers not in ("label", "exclude"):
+            raise ValueError("trackers must be 'label' or 'exclude'")
         for name, value in (headers or {}).items():
             validate_header(name, value)
         self.filters = CaptureFilter(
@@ -134,6 +140,8 @@ class Endpointer:
         self.respect_robots = respect_robots
         self.retries = retries
         self.solve_challenges = solve_challenges
+        self.trackers = trackers
+        self.classifier = TrackerClassifier(tracker_domains, not_tracker_domains)
 
     def capture(
         self,
@@ -220,7 +228,7 @@ class Endpointer:
             attempt.warnings.insert(
                 0, f"Headless capture was blocked ({first}); retried in a visible browser."
             )
-        raw = attempt.raw
+        raw = self._label_trackers(attempt.raw, attempt.warnings)
         if self.redact:
             raw = [self._mask_added_headers(redact_request(request)) for request in raw]
         return ScanResult(
@@ -315,6 +323,17 @@ class Endpointer:
                 )
             raise CaptureError(message) from None
         return _Attempt(raw, warnings, blocked)
+
+    def _label_trackers(self, raw: list[RawRequest], warnings: list[str]) -> list[RawRequest]:
+        """Label analytics/ads/telemetry requests; drop them instead when excluding."""
+        for request in raw:
+            request.tracker = self.classifier.classify(request.url)
+        if self.trackers == "exclude":
+            kept = [request for request in raw if request.tracker is None]
+            if len(kept) < len(raw):
+                warnings.append(f"Excluded {len(raw) - len(kept)} tracker requests.")
+            return kept
+        return raw
 
     def _mask_added_headers(self, request: RawRequest) -> RawRequest:
         # Allowlist tokens are credentials; never write them to results.

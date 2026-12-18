@@ -83,10 +83,11 @@ for api in result.apis:
     "request_count": 3,
     "endpoints": [
       {"method": "GET", "path_template": "/users/{id}", "query_params": ["page"],
-       "status_codes": [200], "count": 2},
+       "status_codes": [200], "count": 2, "tracker": null},
       {"method": "POST", "path_template": "/users/{id}", "query_params": [],
-       "status_codes": [201], "count": 1}
-    ]
+       "status_codes": [201], "count": 1, "tracker": null}
+    ],
+    "tracker": null
   }
 ]
 ```
@@ -94,6 +95,40 @@ for api in result.apis:
 APIs are sorted by origin and endpoints by path template, then method. `apis` is
 computed from `result.raw` (already redacted), so it is not stored in snapshots and
 older snapshots keep loading unchanged.
+
+### Trackers and analytics
+
+Analytics, advertising, telemetry (RUM) and error-reporting requests are kept but
+labelled. Each `RawRequest`, `Endpoint`, `Api` and `ApiEndpoint` has a `tracker` field:
+`"analytics"`, `"advertising"`, `"telemetry"`, `"error-reporting"`, `"custom"` (a host
+from `tracker_domains`), or `None` for ordinary requests. An endpoint or API is labelled
+only when every request in it is. `summary.md` lists real APIs first and tracker hosts in
+a separate `## Trackers and analytics` section, with a count of labelled requests.
+`urls.txt` is unchanged and still lists every URL.
+
+```python
+monitor = Endpointer(
+    trackers="label",                      # or "exclude" to drop them from the result
+    tracker_domains=["telemetry.mysite.example"],  # also label these hosts ("custom")
+    not_tracker_domains=["metrics.mysite.example"],  # never label these hosts
+)
+real_apis = [api for api in result.apis if not api.tracker]
+```
+
+Classification is offline and uses only the host and path: a built-in list of about
+110 well-known vendor domains (Google Analytics/Tag Manager, Segment, Mixpanel,
+Amplitude, Hotjar, DoubleClick, Facebook pixel, Datadog RUM, New Relic, Sentry, and
+similar), first-party tracking subdomains (leftmost label `ophan`, `analytics`,
+`tracking`, `tracker`, `pixel`, `beacon(s)`, `metrics`, `smetrics`, `telemetry`), and a
+few unambiguous paths (`/collect`, `/g/collect`, `/beacon`, `/pixel`, Adobe `/b/ss/`,
+Vercel and Cloudflare insights). Hosts match on a label boundary, so
+`notgoogle-analytics.com` is not labelled. Generic paths such as `/events`, `/track` or
+`/api/analytics` are never labelled because real APIs use them. Known false positives:
+scanning a vendor's own site (for example `sentry.io`) labels its APIs, and a real API on
+a host such as `metrics.example.com` is labelled; add it to `not_tracker_domains`, which
+wins over every other rule. Consent-management hosts and first-party ad servers are not
+labelled. With `trackers="exclude"`, labelled requests are removed from every output and
+a warning gives the count.
 
 `Monitor` is an alias of `Endpointer`. `RawRequest`, `Endpoint`, `Api`, `ApiEndpoint`,
 `ScanResult`, and `CaptureError` are also exported. Models are Pydantic v2 models; use
@@ -161,6 +196,8 @@ sniffier scan https://example.com --save-storage-state session.json
 sniffier scan https://example.com --storage-state session.json
 sniffier scan https://example.com --header 'X-Scan-Token: ...' --header-domain api.example.com
 sniffier scan https://example.com --solve-challenges --challenge-timeout 20
+sniffier scan https://example.com --exclude-trackers
+sniffier scan https://example.com --tracker-domain stats.example.com --not-tracker-domain metrics.example.com
 sniffier scan --help
 ```
 
@@ -188,11 +225,16 @@ and use Python `fnmatch` semantics; `*` also matches `/`. Exclusions win over
 inclusions. Resource types default to `xhr` and `fetch`; supplying resource types
 replaces the default list. Use `--resource-type '*'` for all HTTP(S) types.
 These options filter recorded traffic; they do not prevent requests from being sent.
+`--tracker-domain` and `--not-tracker-domain` (repeatable) adjust tracker labelling,
+and `--exclude-trackers` drops labelled requests (see Trackers and analytics). The
+CLI prints tracker hosts separately from APIs, for example
+`1 API: https://example.com (3 endpoints); 1 tracker host: https://www.google-analytics.com`.
 
 The same options are available as SDK constructor arguments: `domains`,
 `exclude_domains`, `include`, `exclude`, `resource_types`, `redact`, `max_body_bytes`,
 `max_examples`, `channel`, `profile`, `storage_state`, `save_storage_state`, `headers`,
-`header_domains`, `respect_robots`, `retries`, and `solve_challenges`. `capture`
+`header_domains`, `respect_robots`, `retries`, `solve_challenges`, `trackers`
+(`"label"` by default, or `"exclude"`), `tracker_domains`, and `not_tracker_domains`. `capture`
 accepts `headless`, `interactive`, `stop`, `wait`, `timeout`, `idle_timeout`,
 `drain_timeout`, `challenge_timeout`, and `solve_timeout`.
 
@@ -245,9 +287,9 @@ otherwise backing off 2, 4, 8… seconds.
 | File | Contents |
 | --- | --- |
 | `endpoints.json` | Array of grouped endpoints with origins, query examples, statuses, counts, and 1–3 request examples |
-| `apis.json` | Array of APIs (one per origin), each with its request count and endpoints (method, path template, query names, statuses, count for that origin) |
+| `apis.json` | Array of APIs (one per origin), each with its request count, tracker label, and endpoints (method, path template, query names, statuses, count for that origin, tracker label) |
 | `raw.json` | Array of every selected request, including failed and unfinished requests |
-| `summary.md` | Block notice (if any), method, origins, path template, query names, status codes, counts, an `## APIs` section with one endpoint table per origin, capture issues, and scan warnings |
+| `summary.md` | Block notice (if any), labelled tracker count, method, origins, path template, query names, status codes, counts, tracker label, an `## APIs` section with one endpoint table per origin, a `## Trackers and analytics` section for tracker hosts, capture issues, and scan warnings |
 | `urls.txt` | Sorted unique full endpoint URLs with path templates; no query strings or metadata |
 
 Each raw record includes method, URL, resource type, repeated/blank query values,

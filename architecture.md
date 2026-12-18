@@ -21,6 +21,8 @@ SDK caller / Typer CLI
           |
   bounded body decoding + timing
           |
+     tracker labelling
+          |
      secret redaction
           |
     endpoint grouping
@@ -92,12 +94,27 @@ and examples preserve request arrival order.
 own method + path-template endpoints with counts, statuses and query names computed
 from that origin's requests only. It is derived from the same redacted raw records.
 
+`trackers.py` is an offline classifier. `TrackerClassifier.classify(url)` returns a
+category (`analytics`, `advertising`, `telemetry`, `error-reporting`, `custom`) or `None`
+from the hostname and path only: user `not_tracker_domains` first (always wins), then
+user `tracker_domains`, a curated built-in suffix map matched on label boundaries, a
+host + path rule for the Facebook pixel, leftmost first-party labels (`ophan.`,
+`analytics.`, `metrics.`, ...; hosts with three or more labels, never IPs), and a few
+exact paths or prefixes (`/collect`, `/g/collect`, `/b/ss/`, `/cdn-cgi/rum`). Generic
+paths such as `/events` are deliberately not matched. `Endpointer` labels every raw
+record before redaction, then either keeps them (`trackers="label"`, the default) or
+drops them with a warning (`"exclude"`). Grouping propagates labels: an `Endpoint`,
+`ApiEndpoint` or `Api` carries the most common label only if every request in it is
+labelled. The CLI's tracker options are shared module-level `Annotated` aliases plus
+`tracker_options()`, which maps them to `Endpointer` keyword arguments.
+
 `models.py` exposes Pydantic `RawRequest`, `Endpoint`, `Api`, `ApiEndpoint`, and
 `ScanResult`. `ScanResult.apis` is a plain property (not a serialized field), so
 snapshots are unchanged and older snapshots still validate.
 `output.py` writes JSON arrays (`endpoints.json`, `apis.json`, `raw.json`) and a
 Markdown table with origins and explicit missing-status labels, then an `## APIs`
-section with one table per origin, followed by per-request capture issues. `urls.txt` contains
+section with one table per origin (real APIs) and a `## Trackers and analytics`
+section for origins whose every request is a tracker, followed by per-request capture issues. `urls.txt` contains
 sorted unique origin + path-template URLs across all groups, without query strings,
 methods, or bodies. Multiple methods on the same URL share one plain-list entry.
 Full result model serialization
