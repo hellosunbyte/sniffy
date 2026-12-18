@@ -95,6 +95,11 @@ def summary_markdown(result: ScanResult) -> str:
         f"Source: {_cell(result.url)}",
         "",
         *(
+            [f"Pages crawled: {len(result.pages)} (listed in pages.txt).", ""]
+            if result.pages
+            else []
+        ),
+        *(
             [
                 f"**Blocked by bot protection: {_cell(result.blocked)}.** "
                 "The endpoint list below is likely incomplete.",
@@ -177,3 +182,9 @@ def save_result(result: ScanResult, directory: str | Path) -> None:
         "\n".join(urls) + ("\n" if urls else ""),
         encoding="utf-8",
     )
+    pages = destination / "pages.txt"
+    if result.pages:
+        lines = (page.replace("\r", "%0D").replace("\n", "%0A") for page in result.pages)
+        pages.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    else:
+        pages.unlink(missing_ok=True)  # not left over from an earlier crawl

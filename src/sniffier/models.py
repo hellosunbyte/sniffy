@@ -76,6 +76,8 @@ class ScanResult(Model):
     blocked: str | None = None
     """Why the site refused the scan (for example a bot-protection challenge), if it did."""
     redacted: bool = True
+    pages: list[str] = Field(default_factory=list)
+    """Pages a crawl loaded, in visiting order; empty for a single-page capture."""
 
     @property
     def apis(self) -> list[Api]:

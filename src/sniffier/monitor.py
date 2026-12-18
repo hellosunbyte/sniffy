@@ -9,7 +9,7 @@ import os
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -37,6 +37,7 @@ from .access import (
     vendor_challenge,
 )
 from .capture import NetworkRecorder
+from .crawl import Visit, crawl_pages, page_links, scroll_page
 from .filters import CaptureFilter
 from .models import RawRequest, ScanResult
 from .normalize import group_requests
@@ -57,6 +58,7 @@ class _Attempt:
     raw: list[RawRequest]
     warnings: list[str]
     blocked: str | None
+    pages: list[str] = field(default_factory=list)
 
 
 class _Document:
@@ -67,6 +69,9 @@ class _Document:
         self.status: int | None = None
         self.headers: dict[str, str] = {}
         page.on("response", self._on_response)
+
+    def reset(self) -> None:
+        self.status, self.headers = None, {}
 
     def _on_response(self, response: Response) -> None:
         try:
@@ -203,6 +208,94 @@ class Endpointer:
         )
         return self._result(url, started, attempt)
 
+    def crawl(
+        self,
+        urls: str | Sequence[str],
+        *,
+        max_pages: int = 20,
+        max_depth: int = 2,
+        delay: float = 2.0,
+        follow: bool = True,
+        same_domain: bool = True,
+        scroll: bool = True,
+        max_scrolls: int = 10,
+        headless: bool = True,
+        interactive: bool = False,
+        wait: float = 2,
+        timeout: float = 30,
+        idle_timeout: float = 5,
+        drain_timeout: float = 10,
+        challenge_timeout: float = 15,
+        solve_timeout: float = 120,
+        stop: Callable[[], bool] | None = None,
+    ) -> ScanResult:
+        """Visit several pages in one browser context and merge their traffic.
+
+        Pages are visited breadth first from the start URLs. With follow, links
+        on each page are queued up to max_depth link hops away; with same_domain,
+        only links to a start URL's host or its subdomains are followed. At most
+        max_pages navigations are made, delay seconds apart. With scroll, each
+        page is scrolled to the bottom (at most max_scrolls viewports) so lazy
+        content loads. Recording filters do not change which pages are visited.
+
+        robots.txt is checked for every page unless respect_robots is False;
+        disallowed pages are skipped with a warning. A host that answers with
+        bot protection is not visited again, and ``blocked`` names the first
+        block. With interactive=True (requires headless=False) the first start
+        URL opens for manual browsing, such as signing in, and the crawl starts
+        after Enter or stop; that session is kept for every crawled page.
+        Other options behave as in capture(). The result's ``pages`` lists the
+        pages that loaded, in visiting order.
+        """
+        starts = [urls] if isinstance(urls, str) else list(urls)
+        if not starts:
+            raise ValueError("crawl needs at least one start URL")
+        for url in starts:
+            _check_url(url)
+        if not 1 <= max_pages <= 10_000:
+            raise ValueError("max_pages must be between 1 and 10000")
+        if not 0 <= max_depth <= 100:
+            raise ValueError("max_depth must be between 0 and 100")
+        if not 0 <= max_scrolls <= 1_000:
+            raise ValueError("max_scrolls must be between 0 and 1000")
+        if not math.isfinite(delay) or delay < 0:
+            raise ValueError("delay must be finite and nonnegative")
+        timing = self._validate(
+            headless=headless,
+            interactive=interactive,
+            wait=wait,
+            timeout=timeout,
+            idle_timeout=idle_timeout,
+            drain_timeout=drain_timeout,
+            challenge_timeout=challenge_timeout,
+            solve_timeout=solve_timeout,
+        )
+        plan = _CrawlPlan(
+            max_pages=max_pages,
+            max_depth=max_depth,
+            delay=delay,
+            follow=follow,
+            same_domain=same_domain,
+            scroll=scroll and max_scrolls > 0,
+            max_scrolls=max_scrolls,
+        )
+        started = datetime.now(timezone.utc)
+        attempt = self._solving(
+            lambda visible, first, challenge: self._crawl_attempt(
+                starts,
+                plan,
+                headless=not visible,
+                browse=interactive and first,
+                challenge_timeout=challenge,
+                stop=stop,
+                **timing,
+            ),
+            headless=headless,
+            challenge_timeout=challenge_timeout,
+            solve_timeout=solve_timeout,
+        )
+        return self._result(starts[0], started, attempt)
+
     def _validate(
         self, *, headless: bool, interactive: bool, solve_timeout: float, **timing: float
     ) -> dict[str, float]:
@@ -246,9 +339,11 @@ class Endpointer:
     def _result(self, url: str, started: datetime, attempt: _Attempt) -> ScanResult:
         # Labelling and exclusion use original URLs, before redaction can mask them.
         raw = self._label_trackers(attempt.raw, attempt.warnings)
+        pages = attempt.pages
         if self.redact:
             raw = [self._mask_added_headers(redact_request(request)) for request in raw]
             url = redact_url(url)
+            pages = [redact_url(page) for page in pages]
         return ScanResult(
             url=url,
             started_at=started,
@@ -258,6 +353,7 @@ class Endpointer:
             warnings=attempt.warnings,
             blocked=attempt.blocked,
             redacted=self.redact,
+            pages=pages,
         )
 
     @contextmanager
@@ -381,6 +477,62 @@ class Endpointer:
                 warnings.append(f"Excluded {len(raw) - len(kept)} tracker requests.")
             return kept
         return raw
+
+    def _crawl_attempt(
+        self,
+        starts: Sequence[str],
+        plan: _CrawlPlan,
+        *,
+        headless: bool,
+        browse: bool,
+        wait: float,
+        timeout: float,
+        idle_timeout: float,
+        drain_timeout: float,
+        challenge_timeout: float,
+        stop: Callable[[], bool] | None,
+    ) -> _Attempt:
+        warnings: list[str] = []
+        hosts = list(dict.fromkeys(_host(url) for url in starts))
+        with self._session(headless=headless, hosts=hosts) as (context, recorder):
+            recorder.attach(context)
+            driver = _CrawlDriver(
+                self,
+                context,
+                self._first_page(context),
+                warnings,
+                wait=wait,
+                timeout=timeout,
+                idle_timeout=idle_timeout,
+                challenge_timeout=challenge_timeout,
+            )
+            if browse:
+                # Manual sign-in or consent first; the crawl reuses that session.
+                if driver.allowed(starts[0]):
+                    self._navigate(driver.page, starts[0], timeout, [])
+                self._browse(context, stop)
+                if driver.page.is_closed() and _connected(context):
+                    driver.use(self._first_page(context))
+            outcome = crawl_pages(
+                driver,
+                starts,
+                max_pages=plan.max_pages,
+                max_depth=plan.max_depth,
+                delay=plan.delay,
+                follow=plan.follow,
+                same_domain=plan.same_domain,
+                scroll=plan.scroll,
+                max_scrolls=plan.max_scrolls,
+                warnings=warnings,
+                display=redact_url if self.redact else str,
+            )
+            if not outcome.attempts and outcome.disallowed:
+                raise CaptureError(
+                    "robots.txt disallows every start URL. Set respect_robots=False "
+                    "(--ignore-robots) only if you are authorized to scan them."
+                )
+            raw = self._finish(context, recorder, drain_timeout, warnings)
+        return _Attempt(raw, warnings, outcome.blocked, outcome.pages)
 
     def _mask_added_headers(self, request: RawRequest) -> RawRequest:
         # Allowlist tokens are credentials; never write them to results.
@@ -585,6 +737,95 @@ class Endpointer:
                 if not any(not page.is_closed() for page in context.pages):
                     break
                 if not pages[0].is_closed():
+                    raise
+
+
+@dataclass(frozen=True)
+class _CrawlPlan:
+    max_pages: int
+    max_depth: int
+    delay: float
+    follow: bool
+    same_domain: bool
+    scroll: bool
+    max_scrolls: int
+
+
+class _CrawlDriver:
+    """Opens crawl pages in one tab with the SDK's navigation, retry, and bot-check rules."""
+
+    def __init__(
+        self,
+        owner: Endpointer,
+        context: BrowserContext,
+        page: Page,
+        warnings: list[str],
+        *,
+        wait: float,
+        timeout: float,
+        idle_timeout: float,
+        challenge_timeout: float,
+    ) -> None:
+        self.owner = owner
+        self.context = context
+        self.warnings = warnings
+        self.wait = wait
+        self.timeout = timeout
+        self.idle_timeout = idle_timeout
+        self.challenge_timeout = challenge_timeout
+        self.robots: dict[str, str | None] = {}
+        self.use(page)
+
+    def use(self, page: Page) -> None:
+        self.page = page
+        self.document = _Document(page)
+
+    def allowed(self, url: str) -> bool:
+        if not self.owner.respect_robots:
+            return True
+        key = robots_url(url)
+        if key not in self.robots:
+            self.robots[key] = self.owner._robots_rules(
+                self.context, url, self.timeout, self.warnings
+            )
+        rules = self.robots[key]
+        return rules is None or robots_allows(rules, url)
+
+    def open(self, url: str) -> Visit:
+        page = self.page
+        if page.is_closed():
+            return Visit(loaded=False, closed=True)
+        self.document.reset()
+        notes: list[str] = []
+        loaded = self.owner._navigate(page, url, self.timeout, notes)
+        blocked = None
+        if loaded:
+            blocked = self.owner._settle(
+                page,
+                self.document,
+                self.challenge_timeout,
+                self.idle_timeout,
+                self.wait,
+                notes,
+            )
+        label = redact_url(url) if self.owner.redact else url
+        self.warnings.extend(f"{label}: {note}" for note in notes)
+        if page.is_closed():
+            return Visit(loaded=False, blocked=blocked, closed=True)
+        return Visit(loaded=loaded, blocked=blocked, final_url=page.url)
+
+    def scroll(self, max_scrolls: int) -> None:
+        scroll_page(self.page, max_scrolls)
+
+    def links(self) -> list[str]:
+        return page_links(self.page)
+
+    def pause(self, seconds: float) -> None:
+        if seconds and not self.page.is_closed():
+            try:
+                self.page.wait_for_timeout(seconds * 1000)
+            except Error:
+                if not self.page.is_closed():
                     raise
 
 
