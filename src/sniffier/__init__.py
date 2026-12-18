@@ -1,6 +1,15 @@
 """Sniffier: discover the endpoints used by a website."""
 
-from .models import Endpoint, RawRequest, ScanResult
+from .models import Api, ApiEndpoint, Endpoint, RawRequest, ScanResult
 from .monitor import CaptureError, Endpointer, Monitor
 
-__all__ = ["CaptureError", "Endpoint", "Endpointer", "Monitor", "RawRequest", "ScanResult"]
+__all__ = [
+    "Api",
+    "ApiEndpoint",
+    "CaptureError",
+    "Endpoint",
+    "Endpointer",
+    "Monitor",
+    "RawRequest",
+    "ScanResult",
+]

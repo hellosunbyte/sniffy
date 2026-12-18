@@ -132,6 +132,12 @@ def scan(
     typer.echo(
         f"Saved {len(result.endpoints)} endpoints from {len(result.raw)} requests to {output}"
     )
+    apis = result.apis
+    if apis:
+        shown = ", ".join(f"{api.origin} ({len(api.endpoints)} endpoints)" for api in apis[:5])
+        more = f", and {len(apis) - 5} more" if len(apis) > 5 else ""
+        label = "API" if len(apis) == 1 else "APIs"
+        typer.echo(f"{len(apis)} {label}: {shown}{more} (see apis.json)")
     for warning in result.warnings:
         typer.echo(f"Warning: {warning}", err=True)
     if result.blocked:
