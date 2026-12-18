@@ -67,6 +67,7 @@ def test_apis_json_and_summary_section(tmp_path: Path) -> None:
                     "query_params": ["token"],
                     "status_codes": [200],
                     "count": 1,
+                    "tracker": None,
                 },
                 {
                     "method": "POST",
@@ -74,8 +75,10 @@ def test_apis_json_and_summary_section(tmp_path: Path) -> None:
                     "query_params": [],
                     "status_codes": [201],
                     "count": 1,
+                    "tracker": None,
                 },
             ],
+            "tracker": None,
         },
         {
             "origin": "https://cdn.example.com",
@@ -87,8 +90,10 @@ def test_apis_json_and_summary_section(tmp_path: Path) -> None:
                     "query_params": [],
                     "status_codes": [304],
                     "count": 1,
+                    "tracker": None,
                 }
             ],
+            "tracker": None,
         },
     ]
     assert "private" not in (tmp_path / "apis.json").read_text()

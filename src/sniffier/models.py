@@ -29,6 +29,8 @@ class RawRequest(Model):
     request_body_truncated: bool = False
     response_body_truncated: bool = False
     error: str | None = None
+    tracker: str | None = None
+    """Tracker category (analytics, advertising, telemetry, error-reporting, custom) or None."""
 
 
 class Endpoint(Model):
@@ -39,6 +41,8 @@ class Endpoint(Model):
     status_codes: list[int] = Field(default_factory=list)
     count: int = 0
     examples: list[RawRequest] = Field(default_factory=list)
+    tracker: str | None = None
+    """Set when every request in the group is labelled as a tracker."""
 
 
 class ApiEndpoint(Model):
@@ -49,6 +53,7 @@ class ApiEndpoint(Model):
     query_params: list[str] = Field(default_factory=list)
     status_codes: list[int] = Field(default_factory=list)
     count: int = 0
+    tracker: str | None = None
 
 
 class Api(Model):
@@ -57,6 +62,8 @@ class Api(Model):
     origin: str
     request_count: int = 0
     endpoints: list[ApiEndpoint] = Field(default_factory=list)
+    tracker: str | None = None
+    """Set when every request to this origin is labelled as a tracker."""
 
 
 class ScanResult(Model):

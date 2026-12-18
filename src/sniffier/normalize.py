@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from urllib.parse import unquote, urlsplit
 
 from .models import Api, ApiEndpoint, Endpoint, RawRequest
@@ -26,6 +27,14 @@ def _origin(scheme: str, netloc: str) -> str:
     return f"{scheme}://{netloc}"
 
 
+def combined_tracker(labels: list[str | None]) -> str | None:
+    """The most common tracker label if every request is labelled, otherwise None."""
+    if not labels or None in labels:
+        return None
+    counts = Counter(label for label in labels if label is not None)
+    return min(counts, key=lambda label: (-counts[label], label))
+
+
 def group_by_api(requests: list[RawRequest]) -> list[Api]:
     """Group requests per origin; each origin lists its own method + path-template endpoints.
 
@@ -34,6 +43,7 @@ def group_by_api(requests: list[RawRequest]) -> list[Api]:
     """
     apis: dict[str, dict[tuple[str, str], ApiEndpoint]] = {}
     totals: dict[str, int] = {}
+    labels: dict[tuple[str, str, str], list[str | None]] = {}
     for request in requests:
         parts = urlsplit(request.url)
         origin = _origin(parts.scheme, parts.netloc)
@@ -43,6 +53,7 @@ def group_by_api(requests: list[RawRequest]) -> list[Api]:
             (path, method), ApiEndpoint(method=method, path_template=path)
         )
         totals[origin] = totals.get(origin, 0) + 1
+        labels.setdefault((origin, path, method), []).append(request.tracker)
         endpoint.count += 1
         if request.status is not None and request.status not in endpoint.status_codes:
             endpoint.status_codes.append(request.status)
@@ -52,10 +63,21 @@ def group_by_api(requests: list[RawRequest]) -> list[Api]:
     result = []
     for origin in sorted(apis):
         endpoints = [apis[origin][key] for key in sorted(apis[origin])]
+        origin_labels: list[str | None] = []
         for endpoint in endpoints:
             endpoint.status_codes.sort()
             endpoint.query_params.sort()
-        result.append(Api(origin=origin, request_count=totals[origin], endpoints=endpoints))
+            seen = labels[(origin, endpoint.path_template, endpoint.method)]
+            endpoint.tracker = combined_tracker(seen)
+            origin_labels.extend(seen)
+        result.append(
+            Api(
+                origin=origin,
+                request_count=totals[origin],
+                endpoints=endpoints,
+                tracker=combined_tracker(origin_labels),
+            )
+        )
     return result
 
 
@@ -63,11 +85,13 @@ def group_requests(requests: list[RawRequest], max_examples: int = 3) -> list[En
     if not 1 <= max_examples <= 3:
         raise ValueError("max_examples must be between 1 and 3")
     groups: dict[tuple[str, str], Endpoint] = {}
+    labels: dict[tuple[str, str], list[str | None]] = {}
     for request in requests:
         parts = urlsplit(request.url)
         key = (request.method.upper(), template_path(parts.path))
         endpoint = groups.setdefault(key, Endpoint(method=key[0], path_template=key[1]))
         endpoint.count += 1
+        labels.setdefault(key, []).append(request.tracker)
         origin = _origin(parts.scheme, parts.netloc)
         if origin not in endpoint.origins:
             endpoint.origins.append(origin)
@@ -80,7 +104,8 @@ def group_requests(requests: list[RawRequest], max_examples: int = 3) -> list[En
                     seen.append(value)
         if len(endpoint.examples) < max_examples:
             endpoint.examples.append(request.model_copy(deep=True))
-    for endpoint in groups.values():
+    for key, endpoint in groups.items():
+        endpoint.tracker = combined_tracker(labels[key])
         endpoint.origins.sort()
         endpoint.status_codes.sort()
         endpoint.query_params = dict(sorted(endpoint.query_params.items()))

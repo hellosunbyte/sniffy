@@ -64,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def access_fixture(self, path: str, query: str) -> bool:
-        """Bot-protection, robots, header, and session fixtures."""
+        """Bot-protection, robots, header, session, and tracker fixtures."""
         port = self.server.server_address[1]
         if path == "/robots.txt":
             self.send(200, "text/plain", b"User-agent: *\nDisallow: /private\n")
@@ -96,6 +96,12 @@ class Handler(BaseHTTPRequestHandler):
         elif path in {"/api/headers", "/api/headers-other"}:
             SEEN_HEADERS[path] = {key.lower(): value for key, value in self.headers.items()}
             self.send(200, "application/json", b'{"ok":true}')
+        elif path == "/tracked":
+            body = (
+                f"<script>fetch('/api/items');fetch('/g/collect?v=2&tid=G-1');"
+                f"fetch('http://localhost:{port}/api/items')</script>"
+            ).encode()
+            self.send(200, "text/html", body)
         elif path == "/persist":
             body = b"<html><body>stored</body></html>"
             self.send(200, "text/html", body, {"Set-Cookie": "keep=1; Max-Age=3600; Path=/"})

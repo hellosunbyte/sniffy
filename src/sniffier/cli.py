@@ -4,16 +4,47 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
 from .access import parse_header
 from .monitor import CaptureError, Endpointer
+from .output import apis_line
 
 app = typer.Typer(no_args_is_help=True, help="Discover the API endpoints a website calls.")
 
 BLOCKED_EXIT_CODE = 3
+
+# Tracker options shared by every capturing command; pass them to tracker_options().
+ExcludeTrackers = Annotated[
+    bool,
+    typer.Option(
+        "--exclude-trackers",
+        help="Drop analytics, ad, telemetry and error-reporting requests instead of labelling.",
+    ),
+]
+TrackerDomains = Annotated[
+    list[str] | None,
+    typer.Option("--tracker-domain", help="Also label this host and its subdomains a tracker."),
+]
+NotTrackerDomains = Annotated[
+    list[str] | None,
+    typer.Option("--not-tracker-domain", help="Never label this host or its subdomains a tracker."),
+]
+
+
+def tracker_options(
+    exclude_trackers: bool,
+    tracker_domain: list[str] | None,
+    not_tracker_domain: list[str] | None,
+) -> dict[str, Any]:
+    """Endpointer keyword arguments for the shared tracker CLI options."""
+    return {
+        "trackers": "exclude" if exclude_trackers else "label",
+        "tracker_domains": tracker_domain or (),
+        "not_tracker_domains": not_tracker_domain or (),
+    }
 
 
 @app.callback()
@@ -85,6 +116,9 @@ def scan(
     solve_timeout: Annotated[
         float, typer.Option(min=0.001, help="Seconds to wait for a person to complete a check.")
     ] = 120,
+    exclude_trackers: ExcludeTrackers = False,
+    tracker_domain: TrackerDomains = None,
+    not_tracker_domain: NotTrackerDomains = None,
 ) -> None:
     """Capture a page and write JSON, Markdown, and a plain URL list."""
     if sum((interactive, headless, headed)) > 1:
@@ -111,6 +145,7 @@ def scan(
             respect_robots=not ignore_robots,
             retries=retries,
             solve_challenges=solve_challenges,
+            **tracker_options(exclude_trackers, tracker_domain, not_tracker_domain),
         )
         result = monitor.capture(
             url,
@@ -132,12 +167,9 @@ def scan(
     typer.echo(
         f"Saved {len(result.endpoints)} endpoints from {len(result.raw)} requests to {output}"
     )
-    apis = result.apis
-    if apis:
-        shown = ", ".join(f"{api.origin} ({len(api.endpoints)} endpoints)" for api in apis[:5])
-        more = f", and {len(apis) - 5} more" if len(apis) > 5 else ""
-        label = "API" if len(apis) == 1 else "APIs"
-        typer.echo(f"{len(apis)} {label}: {shown}{more} (see apis.json)")
+    line = apis_line(result.apis)
+    if line:
+        typer.echo(line)
     for warning in result.warnings:
         typer.echo(f"Warning: {warning}", err=True)
     if result.blocked:
