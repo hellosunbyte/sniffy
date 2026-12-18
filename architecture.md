@@ -25,7 +25,7 @@ SDK caller / Typer CLI
           |
     endpoint grouping
           |
-   ScanResult -> JSON / Markdown / plain URLs
+   ScanResult -> JSON / per-API JSON / Markdown / plain URLs
 ```
 
 `monitor.py` owns configuration, argument validation, lifecycle, bounded waits,
@@ -88,10 +88,16 @@ reapply redaction or override an explicit `redact=False` capture.
 query names, bounded query examples, statuses and request examples. Deterministic
 sorting applies to endpoints, origins, status codes, and query names. Raw records
 and examples preserve request arrival order.
+`group_by_api` provides the per-API view: one `Api` per origin, each listing its
+own method + path-template endpoints with counts, statuses and query names computed
+from that origin's requests only. It is derived from the same redacted raw records.
 
-`models.py` exposes Pydantic `RawRequest`, `Endpoint`, and `ScanResult`.
-`output.py` writes JSON arrays and a Markdown table with origins and explicit
-missing-status labels, followed by per-request capture issues. `urls.txt` contains
+`models.py` exposes Pydantic `RawRequest`, `Endpoint`, `Api`, `ApiEndpoint`, and
+`ScanResult`. `ScanResult.apis` is a plain property (not a serialized field), so
+snapshots are unchanged and older snapshots still validate.
+`output.py` writes JSON arrays (`endpoints.json`, `apis.json`, `raw.json`) and a
+Markdown table with origins and explicit missing-status labels, then an `## APIs`
+section with one table per origin, followed by per-request capture issues. `urls.txt` contains
 sorted unique origin + path-template URLs across all groups, without query strings,
 methods, or bodies. Multiple methods on the same URL share one plain-list entry.
 Full result model serialization
