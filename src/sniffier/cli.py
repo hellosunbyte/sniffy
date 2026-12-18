@@ -165,7 +165,7 @@ def _endpointer(
     ignore_robots: bool,
     retries: int,
     solve_challenges: bool,
-    trackers: dict[str, Any] | None = None,
+    trackers: dict[str, Any],
 ) -> Endpointer:
     return Endpointer(
         domains=domain or (),
@@ -185,7 +185,7 @@ def _endpointer(
         respect_robots=not ignore_robots,
         retries=retries,
         solve_challenges=solve_challenges,
-        **(trackers or {}),
+        **trackers,
     )
 
 
@@ -328,6 +328,9 @@ def crawl(
     challenge_timeout: ChallengeTimeout = 15,
     solve_challenges: SolveChallenges = False,
     solve_timeout: SolveTimeout = 120,
+    exclude_trackers: ExcludeTrackers = False,
+    tracker_domain: TrackerDomains = None,
+    not_tracker_domain: NotTrackerDomains = None,
 ) -> None:
     """Visit pages and same-site links in one browser and write the merged endpoints."""
     _check_mode(interactive, headless, headed)
@@ -351,6 +354,7 @@ def crawl(
             ignore_robots=ignore_robots,
             retries=retries,
             solve_challenges=solve_challenges,
+            trackers=tracker_options(exclude_trackers, tracker_domain, not_tracker_domain),
         ).crawl(
             urls,
             max_pages=max_pages,

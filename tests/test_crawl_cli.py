@@ -98,3 +98,58 @@ def test_cli_crawl_errors_and_blocked_exit(local_site: str, tmp_path: Path) -> N
     )
     assert blocked.exit_code == BLOCKED_EXIT_CODE, blocked.output
     assert "Blocked by bot protection" in blocked.stderr
+
+
+def test_crawl_labels_trackers_and_groups_apis_across_pages(
+    local_site: str, tmp_path: Path
+) -> None:
+    port = local_site.rsplit(":", 1)[1]
+    starts = [local_site + "/tracked", local_site + "/crawl/b"]
+    result = Endpointer().crawl(starts, max_depth=0, delay=0, wait=0.2, scroll=False)
+    assert result.pages == starts
+    labels = {e.path_template: e.tracker for e in result.endpoints}
+    assert labels["/g/collect"] == "analytics"
+    assert labels["/api/items"] is None and labels["/api/crawl/b"] is None
+    apis = {api.origin: api for api in result.apis}
+    assert set(apis) == {local_site, f"http://localhost:{port}"}
+    assert {e.path_template for e in apis[local_site].endpoints} == {
+        "/api/items",
+        "/g/collect",
+        "/api/crawl/b",
+    }
+    result.save(tmp_path)
+    saved = json.loads((tmp_path / "apis.json").read_text())
+    assert saved == [api.model_dump(mode="json") for api in result.apis]
+
+
+def test_crawl_cli_tracker_flags_match_sdk(local_site: str, tmp_path: Path) -> None:
+    port = local_site.rsplit(":", 1)[1]
+    starts = [local_site + "/tracked", local_site + "/crawl/b"]
+    options = ["--max-depth", "0", "--delay", "0", "--wait", "0.2", "--no-scroll"]
+    cli = CliRunner().invoke(
+        app,
+        [
+            "crawl",
+            *starts,
+            *options,
+            "-o",
+            str(tmp_path),
+            "--exclude-trackers",
+            "--tracker-domain",
+            "localhost",
+            "--not-tracker-domain",
+            "127.0.0.1",
+        ],
+    )
+    assert cli.exit_code == 0, cli.output
+    sdk = Endpointer(
+        trackers="exclude", tracker_domains=["localhost"], not_tracker_domains=["127.0.0.1"]
+    ).crawl(starts, max_depth=0, delay=0, wait=0.2, scroll=False)
+    saved = json.loads((tmp_path / "apis.json").read_text())
+    assert saved == [api.model_dump(mode="json") for api in sdk.apis]
+    assert [api["origin"] for api in saved] == [local_site]
+    paths = {e["path_template"] for e in saved[0]["endpoints"]}
+    assert paths == {"/api/items", "/g/collect", "/api/crawl/b"}
+    assert f"localhost:{port}" not in (tmp_path / "urls.txt").read_text()
+    assert f"1 API: {local_site} (3 endpoints) (see apis.json)" in cli.stdout
+    assert "Excluded 1 tracker requests." in cli.stderr

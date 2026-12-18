@@ -165,7 +165,10 @@ snapshots validate) lists loaded pages in order, `url` is the first start URL, a
 
 `capture` and `crawl` share `_validate`, `_solving` (the visible-browser retry),
 `_session` (launch, profile/storage state, header routing, Playwright error
-translation), `_finish`, and `_result` (redaction and grouping).
+translation), `_finish`, and `_result` (tracker labelling or exclusion on original
+URLs, then redaction and grouping). A crawl's `apis`, `apis.json` and tracker
+labels therefore cover every crawled page, exactly as for a single capture. The
+`crawl` CLI command reuses `scan`'s option aliases, including the tracker options.
 
 ## Tradeoffs and limits
 

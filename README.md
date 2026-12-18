@@ -258,6 +258,8 @@ result = end.crawl(
     same_domain=True,       # follow links only to the start hosts and their subdomains
 )
 print(result.pages)          # pages that loaded, in visiting order
+for api in result.apis:      # every API seen on any crawled page
+    print(api.origin, api.tracker or "", len(api.endpoints))
 result.save("output")        # also writes pages.txt
 ```
 
@@ -268,6 +270,7 @@ sniffier crawl https://example.com --no-follow          # only the given pages
 sniffier crawl https://example.com --all-domains        # also follow links to other hosts
 sniffier crawl https://example.com --no-scroll --delay 5
 sniffier crawl https://app.example.com --interactive    # sign in, press Enter, then crawl
+sniffier crawl https://example.com --exclude-trackers   # drop analytics instead of labelling
 ```
 
 Pages are visited breadth first. Links (`<a href>`/`<area href>`) are resolved,
@@ -279,6 +282,13 @@ After each page settles (same `--timeout`, `--idle-timeout`, and `--wait` as
 time until it stops growing, at most `--max-scrolls` (default 10) times, so
 infinite-scroll and lazy-loaded API calls are captured. Links are collected after
 scrolling.
+
+The result merges every page: `endpoints.json`, `apis.json` (one entry per API
+origin with its endpoints), `summary.md`'s `## APIs` section, and `urls.txt` cover
+all crawled pages, and the CLI prints the same one-line API summary as `scan`.
+Tracker requests are labelled the same way as in `scan`; `--exclude-trackers`,
+`--tracker-domain`, and `--not-tracker-domain` (SDK: `trackers`, `tracker_domains`,
+`not_tracker_domains`) work identically for crawls.
 
 Crawl scope and recording filters are separate: `--domain`, `--include`, and the
 other filters choose which requests are **recorded**; `--max-depth`, `--no-follow`,
