@@ -34,6 +34,34 @@ Promise.allSettled(calls).then(() => document.title = 'done');
 </script></body></html>"""
 
 
+def crawl_page(api: str, *links: str, extra: str = "") -> bytes:
+    anchors = "".join(f'<a href="{link}">{link}</a> ' for link in links)
+    return (
+        f"<!doctype html><html><body>{anchors}{extra}"
+        f"<script>fetch('/api/crawl/{api}')</script></body></html>"
+    ).encode()
+
+
+SCROLL_PAGE = b"""<!doctype html><html><body style="margin:0">
+<div style="height:1500px">feed</div><script>
+fetch('/api/crawl/scroll');
+let loaded = 0, loading = false;
+window.addEventListener('scroll', () => {
+  const root = document.scrollingElement;
+  const bottom = window.scrollY + window.innerHeight >= root.scrollHeight - 50;
+  if (loading || loaded >= 3 || !bottom) return;
+  loading = true;
+  fetch('/api/crawl/more?page=' + (loaded + 1)).then(r => r.json()).then(() => {
+    const more = document.createElement('div');
+    more.style.height = '1000px';
+    document.body.appendChild(more);
+    loaded += 1;
+    loading = false;
+  });
+});
+</script></body></html>"""
+
+
 HITS: dict[str, int] = {}
 HITS_LOCK = threading.Lock()
 SEEN_HEADERS: dict[str, dict[str, str]] = {}
@@ -109,10 +137,44 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def crawl_fixture(self, path: str) -> bool:
+        """A small linked site: /crawl/ -> a, b -> deep, scroll, broken -> deeper."""
+        port = self.server.server_address[1]
+        pages = {
+            "/crawl/": crawl_page(
+                "home",
+                "/crawl/a",
+                "/crawl/a#section",
+                "/crawl/b",
+                f"http://localhost:{port}/crawl/offsite",
+                "/private/crawl",
+                "/crawl/report.pdf",
+                "/crawl/logout",
+                "mailto:team@example.com",
+                "javascript:void(0)",
+            ),
+            "/crawl/a": crawl_page("a", "/crawl/", "/crawl/deep#top"),
+            "/crawl/b": crawl_page("b", "/crawl/scroll", "/crawl/broken"),
+            "/crawl/deep": crawl_page("deep", "/crawl/deeper"),
+            "/crawl/deeper": crawl_page("deeper"),
+            "/crawl/offsite": crawl_page("offsite"),
+            "/crawl/logout": crawl_page("logout"),
+            "/private/crawl": crawl_page("private"),
+            "/crawl/scroll": SCROLL_PAGE,
+        }
+        if path == "/crawl/broken":
+            self.connection.shutdown(socket.SHUT_RDWR)
+            self.connection.close()
+        elif path in pages:
+            self.send(200, "text/html", pages[path])
+        else:
+            return False
+        return True
+
     def respond(self) -> None:
         parts = urlsplit(self.path)
         path = parts.path
-        if self.access_fixture(path, parts.query):
+        if self.access_fixture(path, parts.query) or self.crawl_fixture(path):
             return
         status, content_type = 200, "application/json"
         if path == "/":
