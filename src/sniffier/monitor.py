@@ -41,6 +41,7 @@ from .crawl import Visit, crawl_pages, page_links, scroll_page
 from .filters import CaptureFilter
 from .models import RawRequest, ScanResult
 from .normalize import group_requests
+from .pagedata import is_page_data
 from .redact import MASK, redact_request, redact_url
 from .trackers import TrackerClassifier
 
@@ -339,6 +340,8 @@ class Endpointer:
     def _result(self, url: str, started: datetime, attempt: _Attempt) -> ScanResult:
         # Labelling and exclusion use original URLs, before redaction can mask them.
         raw = self._label_trackers(attempt.raw, attempt.warnings)
+        for request in raw:
+            request.page_data = request.tracker is None and is_page_data(request)
         pages = attempt.pages
         if self.redact:
             raw = [self._mask_added_headers(redact_request(request)) for request in raw]

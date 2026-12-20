@@ -31,6 +31,8 @@ class RawRequest(Model):
     error: str | None = None
     tracker: str | None = None
     """Tracker category (analytics, advertising, telemetry, error-reporting, custom) or None."""
+    page_data: bool = False
+    """A framework (Next.js) load of one of the site's own pages, not an API call."""
 
 
 class Endpoint(Model):
@@ -43,6 +45,8 @@ class Endpoint(Model):
     examples: list[RawRequest] = Field(default_factory=list)
     tracker: str | None = None
     """Set when every request in the group is labelled as a tracker."""
+    page_data: bool = False
+    """Set when every request in the group is a framework page load."""
 
 
 class ApiEndpoint(Model):
@@ -54,6 +58,7 @@ class ApiEndpoint(Model):
     status_codes: list[int] = Field(default_factory=list)
     count: int = 0
     tracker: str | None = None
+    page_data: bool = False
 
 
 class Api(Model):

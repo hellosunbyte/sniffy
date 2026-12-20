@@ -84,9 +84,9 @@ for api in result.apis:
     "request_count": 3,
     "endpoints": [
       {"method": "GET", "path_template": "/users/{id}", "query_params": ["page"],
-       "status_codes": [200], "count": 2, "tracker": null},
+       "status_codes": [200], "count": 2, "tracker": null, "page_data": false},
       {"method": "POST", "path_template": "/users/{id}", "query_params": [],
-       "status_codes": [201], "count": 1, "tracker": null}
+       "status_codes": [201], "count": 1, "tracker": null, "page_data": false}
     ],
     "tracker": null
   }
@@ -96,6 +96,15 @@ for api in result.apis:
 APIs are sorted by origin and endpoints by path template, then method. `apis` is
 computed from `result.raw` (already redacted), so it is not stored in snapshots and
 older snapshots keep loading unchanged.
+
+### Next.js page loads
+
+Next.js sites fetch their own pages in the background. These requests are kept but marked
+`page_data: true` on `RawRequest`, `Endpoint` and `ApiEndpoint`, and `summary.md` lists them
+under `## Page loads` instead of `## APIs`. An endpoint is marked only when every request in
+it is a page load. Detection covers GET requests with the `RSC: 1` header, an `_rsc` query
+parameter, or a `/_next/data/*.json` path. Server actions are POST requests and stay listed
+as API calls. `urls.txt` still lists every URL.
 
 ### Trackers and analytics
 
@@ -364,7 +373,7 @@ otherwise backing off 2, 4, 8… seconds.
 | `endpoints.json` | Array of grouped endpoints with origins, query examples, statuses, counts, and 1–3 request examples |
 | `apis.json` | Array of APIs (one per origin), each with its request count, tracker label, and endpoints (method, path template, query names, statuses, count for that origin, tracker label) |
 | `raw.json` | Array of every selected request, including failed and unfinished requests |
-| `summary.md` | Block notice (if any), labelled tracker count, method, origins, path template, query names, status codes, counts, tracker label, an `## APIs` section with one endpoint table per origin, a `## Trackers and analytics` section for tracker hosts, capture issues, and scan warnings |
+| `summary.md` | Block notice (if any), labelled tracker count, method, origins, path template, query names, status codes, counts, tracker label, an `## APIs` section with one endpoint table per origin, a `## Trackers and analytics` section for tracker hosts, a `## Page loads` section for Next.js page fetches, capture issues, and scan warnings |
 | `urls.txt` | Sorted unique full endpoint URLs with path templates; no query strings or metadata |
 | `pages.txt` | Crawls only: the pages that loaded, in visiting order (removed when saving a single-page scan) |
 

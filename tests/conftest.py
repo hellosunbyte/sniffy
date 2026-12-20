@@ -130,6 +130,12 @@ class Handler(BaseHTTPRequestHandler):
                 f"fetch('http://localhost:{port}/api/items')</script>"
             ).encode()
             self.send(200, "text/html", body)
+        elif path == "/nextjs":
+            body = (
+                b"<script>fetch('/api/items');"
+                b"fetch('/compare?_rsc=abc',{headers:{RSC:'1'}})</script>"
+            )
+            self.send(200, "text/html", body)
         elif path == "/persist":
             body = b"<html><body>stored</body></html>"
             self.send(200, "text/html", body, {"Set-Cookie": "keep=1; Max-Age=3600; Path=/"})

@@ -108,6 +108,11 @@ drops them with a warning (`"exclude"`). Grouping propagates labels: an `Endpoin
 labelled. The CLI's tracker options are shared module-level `Annotated` aliases plus
 `tracker_options()`, which maps them to `Endpointer` keyword arguments.
 
+`pagedata.py` recognises Next.js page loads (RSC header or `_rsc` parameter, and
+`/_next/data/`). `_result` marks them with `page_data` before redaction, unless they are
+already labelled as trackers. `output.py` lists them apart from APIs, even when both share
+an origin.
+
 `models.py` exposes Pydantic `RawRequest`, `Endpoint`, `Api`, `ApiEndpoint`, and
 `ScanResult`. `ScanResult.apis` is a plain property (not a serialized field), so
 snapshots are unchanged and older snapshots still validate.

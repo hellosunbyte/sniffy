@@ -68,6 +68,7 @@ def test_apis_json_and_summary_section(tmp_path: Path) -> None:
                     "status_codes": [200],
                     "count": 1,
                     "tracker": None,
+                    "page_data": False,
                 },
                 {
                     "method": "POST",
@@ -76,6 +77,7 @@ def test_apis_json_and_summary_section(tmp_path: Path) -> None:
                     "status_codes": [201],
                     "count": 1,
                     "tracker": None,
+                    "page_data": False,
                 },
             ],
             "tracker": None,
@@ -91,6 +93,7 @@ def test_apis_json_and_summary_section(tmp_path: Path) -> None:
                     "status_codes": [304],
                     "count": 1,
                     "tracker": None,
+                    "page_data": False,
                 }
             ],
             "tracker": None,

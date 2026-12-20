@@ -8,7 +8,8 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from .models import Api, Endpoint, ScanResult
+from .models import Api, ApiEndpoint, Endpoint, ScanResult
+from .normalize import combined_tracker
 
 
 def _cell(value: str) -> str:
@@ -20,6 +21,32 @@ def _cell(value: str) -> str:
         .replace("\n", " ")
         .replace("\r", " ")
     )
+
+
+def _subset(api: Api, endpoints: list[ApiEndpoint]) -> Api:
+    return Api(
+        origin=api.origin,
+        request_count=sum(endpoint.count for endpoint in endpoints),
+        endpoints=endpoints,
+        tracker=combined_tracker([endpoint.tracker for endpoint in endpoints]),
+    )
+
+
+def _split(apis: list[Api]) -> tuple[list[Api], list[Api], list[Api]]:
+    """Real APIs, tracker hosts, and page loads; one origin can have APIs and page loads."""
+    real: list[Api] = []
+    trackers: list[Api] = []
+    pages: list[Api] = []
+    for api in apis:
+        loads = [endpoint for endpoint in api.endpoints if endpoint.page_data]
+        if loads:
+            pages.append(_subset(api, loads))
+            calls = [endpoint for endpoint in api.endpoints if not endpoint.page_data]
+            if not calls:
+                continue
+            api = _subset(api, calls)
+        (trackers if api.tracker else real).append(api)
+    return real, trackers, pages
 
 
 def _api_tables(apis: list[Api]) -> list[str]:
@@ -51,9 +78,8 @@ def _api_tables(apis: list[Api]) -> list[str]:
 
 
 def _apis_markdown(apis: list[Api]) -> list[str]:
-    """First-party/real APIs first; origins whose every request is a tracker after them."""
-    real = [api for api in apis if not api.tracker]
-    trackers = [api for api in apis if api.tracker]
+    """Real APIs first, then tracker-only origins, then framework page loads."""
+    real, trackers, pages = _split(apis)
     lines = ["", "## APIs", "", f"APIs (origins): {len(real)}.", *_api_tables(real)]
     if trackers:
         lines.extend(
@@ -66,15 +92,24 @@ def _apis_markdown(apis: list[Api]) -> list[str]:
                 *_api_tables(trackers),
             ]
         )
+    if pages:
+        lines.extend(
+            [
+                "",
+                "## Page loads",
+                "",
+                "Next.js fetched these site pages in the background. They are not API calls.",
+                *_api_tables(pages),
+            ]
+        )
     return lines
 
 
 def apis_line(apis: list[Api]) -> str | None:
-    """One line naming the APIs and, separately, the tracker hosts; None if there are none."""
+    """One line naming the APIs, then tracker hosts and page loads; None if there are none."""
     if not apis:
         return None
-    real = [api for api in apis if not api.tracker]
-    trackers = [api for api in apis if api.tracker]
+    real, trackers, pages = _split(apis)
     shown = ", ".join(f"{api.origin} ({len(api.endpoints)} endpoints)" for api in real[:5])
     more = f", and {len(real) - 5} more" if len(real) > 5 else ""
     line = f"{len(real)} {'API' if len(real) == 1 else 'APIs'}" + (
@@ -85,6 +120,9 @@ def apis_line(apis: list[Api]) -> str | None:
         hosts += f", and {len(trackers) - 5} more" if len(trackers) > 5 else ""
         label = "tracker host" if len(trackers) == 1 else "tracker hosts"
         line += f"; {len(trackers)} {label}: {hosts}"
+    if pages:
+        count = sum(len(api.endpoints) for api in pages)
+        line += f"; {count} {'page load' if count == 1 else 'page loads'} (not APIs)"
     return line + " (see apis.json)"
 
 
