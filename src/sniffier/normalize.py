@@ -44,6 +44,7 @@ def group_by_api(requests: list[RawRequest]) -> list[Api]:
     apis: dict[str, dict[tuple[str, str], ApiEndpoint]] = {}
     totals: dict[str, int] = {}
     labels: dict[tuple[str, str, str], list[str | None]] = {}
+    calls: set[tuple[str, str, str]] = set()  # groups with a request that is not a page load
     for request in requests:
         parts = urlsplit(request.url)
         origin = _origin(parts.scheme, parts.netloc)
@@ -54,6 +55,8 @@ def group_by_api(requests: list[RawRequest]) -> list[Api]:
         )
         totals[origin] = totals.get(origin, 0) + 1
         labels.setdefault((origin, path, method), []).append(request.tracker)
+        if not request.page_data:
+            calls.add((origin, path, method))
         endpoint.count += 1
         if request.status is not None and request.status not in endpoint.status_codes:
             endpoint.status_codes.append(request.status)
@@ -67,8 +70,10 @@ def group_by_api(requests: list[RawRequest]) -> list[Api]:
         for endpoint in endpoints:
             endpoint.status_codes.sort()
             endpoint.query_params.sort()
-            seen = labels[(origin, endpoint.path_template, endpoint.method)]
+            group = (origin, endpoint.path_template, endpoint.method)
+            seen = labels[group]
             endpoint.tracker = combined_tracker(seen)
+            endpoint.page_data = group not in calls
             origin_labels.extend(seen)
         result.append(
             Api(
@@ -86,12 +91,15 @@ def group_requests(requests: list[RawRequest], max_examples: int = 3) -> list[En
         raise ValueError("max_examples must be between 1 and 3")
     groups: dict[tuple[str, str], Endpoint] = {}
     labels: dict[tuple[str, str], list[str | None]] = {}
+    calls: set[tuple[str, str]] = set()  # groups with a request that is not a page load
     for request in requests:
         parts = urlsplit(request.url)
         key = (request.method.upper(), template_path(parts.path))
         endpoint = groups.setdefault(key, Endpoint(method=key[0], path_template=key[1]))
         endpoint.count += 1
         labels.setdefault(key, []).append(request.tracker)
+        if not request.page_data:
+            calls.add(key)
         origin = _origin(parts.scheme, parts.netloc)
         if origin not in endpoint.origins:
             endpoint.origins.append(origin)
@@ -106,6 +114,7 @@ def group_requests(requests: list[RawRequest], max_examples: int = 3) -> list[En
             endpoint.examples.append(request.model_copy(deep=True))
     for key, endpoint in groups.items():
         endpoint.tracker = combined_tracker(labels[key])
+        endpoint.page_data = key not in calls
         endpoint.origins.sort()
         endpoint.status_codes.sort()
         endpoint.query_params = dict(sorted(endpoint.query_params.items()))
